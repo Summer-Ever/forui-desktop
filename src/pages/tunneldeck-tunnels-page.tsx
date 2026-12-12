@@ -25,7 +25,6 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { hashForRoute } from "@/lib/navigation";
@@ -43,6 +42,7 @@ import {
 } from "@/apps/tunneldeck/persistence";
 import { ImportConfigDialog } from "@/apps/tunneldeck/import-dialog";
 import { ConfirmStopDialog } from "@/apps/tunneldeck/confirm-stop-dialog";
+import { copyText } from "@/apps/tunneldeck/format";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
   RUN_STATE_LABEL,
@@ -137,6 +137,35 @@ export default function TunnelDeckTunnelsPage() {
   );
 
   const tunnels = deck.tunnels;
+
+  // 删除确认里单条隧道的远端清理提示（Cloudflare 面板 + UUID）。
+  const remoteTunnel = confirm
+    ? tunnels.find((tunnel) => tunnel.id === confirm.ids[0])
+    : undefined;
+
+  async function copyRemoteHint(kind: "uuid" | "panel"): Promise<void> {
+    if (!remoteTunnel) return;
+    const value =
+      kind === "uuid"
+        ? remoteTunnel.uuid
+        : "https://dash.cloudflare.com/?to=/:account/zero-trust/networks/tunnels";
+    try {
+      await copyText(value);
+      notify({
+        title: kind === "uuid" ? "已复制隧道 UUID" : "已复制 Cloudflare 面板地址",
+        description:
+          kind === "uuid"
+            ? remoteTunnel.uuid
+            : "打开后选择账号 → Networks → Tunnels，找到该隧道删除。",
+      });
+    } catch (error) {
+      notify({
+        title: "复制失败",
+        description: error instanceof Error ? error.message : String(error),
+        destructive: true,
+      });
+    }
+  }
 
   React.useEffect(() => {
     const existing = new Set(deck.tunnels.map((tunnel) => tunnel.id));
@@ -867,25 +896,36 @@ export default function TunnelDeckTunnelsPage() {
                   : "这些隧道以「引用」模式导入：只移除列表里的记录，原 YAML 与凭据不受影响。"}
               </span>
             </div>
-            {confirmHasManaged ? (
-              <label className="flex items-center gap-2 text-sm text-foreground">
-                <Checkbox
-                  checked={confirm.removeRemote}
-                  onCheckedChange={(checked) =>
-                    setConfirm((previous) =>
-                      previous
-                        ? { ...previous, removeRemote: checked === true }
-                        : previous,
-                    )
-                  }
-                />
-                同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
-              </label>
-            ) : null}
-            {confirm.removeRemote ? (
-              <span className="text-xs text-destructive">
-                该能力尚未实现：勾选后本次删除会被拒绝，请取消勾选仅删除本地配置。
-              </span>
+            {remoteTunnel ? (
+              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 p-2.5">
+                <span className="text-xs text-muted-foreground">
+                  TunnelDeck 只删本地 YAML 与索引；Cloudflare 侧的隧道需要到面板删除（Zero Trust →
+                  Networks → Tunnels）。
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded bg-background px-1.5 py-0.5 text-2xs">
+                    {remoteTunnel.uuid || "—（本地手写配置，无远端 UUID）"}
+                  </code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void copyRemoteHint("uuid")}
+                  >
+                    复制 UUID
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void copyRemoteHint("panel")}
+                  >
+                    复制面板链接
+                  </Button>
+                </div>
+              </div>
             ) : null}
             <div className="flex justify-end gap-2">
               <Button
