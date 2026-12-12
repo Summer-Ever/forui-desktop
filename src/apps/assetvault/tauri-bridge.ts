@@ -47,9 +47,20 @@ export const ASSETVAULT_COMMANDS = {
   unwatchLibrary: "assetvault_unwatch_library",
   openPath: "assetvault_open_path",
   revealPath: "assetvault_reveal_path",
+  // Phase 1 新增（spec A–D）
+  loadLibrary: "assetvault_load_library",
+  saveLibrary: "assetvault_save_library",
+  importPaths: "assetvault_import_paths",
+  thumbDataUrl: "assetvault_thumb_data_url",
+  mediaDataUrl: "assetvault_media_data_url",
+  trashPaths: "assetvault_trash_paths",
+  deletePaths: "assetvault_delete_paths",
+  movePath: "assetvault_move_path",
 } as const;
 
 export const ASSETVAULT_WATCH_EVENT = "assetvault://watch";
+/** 导入进度事件；payload 见 `ImportProgress`。 */
+export const ASSETVAULT_IMPORT_PROGRESS_EVENT = "assetvault://import-progress";
 
 /** 宿主是否提供真实实现；false 时全部走 mock。 */
 export function bridgeAvailable(): boolean {
@@ -348,4 +359,238 @@ export async function revealPath(path: string): Promise<boolean> {
   if (!bridgeAvailable()) return false;
   await invoke(ASSETVAULT_COMMANDS.revealPath, { path });
   return true;
+}
+/* ------------------------------------------------------------------ */
+/* Phase 1：库索引 / 递归导入 / 缩略图 data URL / 回收站与删除           */
+/* ------------------------------------------------------------------ */
+
+/** `assetvault://import-progress` 的 payload（每 50 条或结束时发一次）。 */
+export interface ImportProgress {
+  done: number;
+  total: number;
+  /** 当前处理的源路径；结束事件为 null。 */
+  current: string | null;
+  imported: number;
+  failed: number;
+}
+
+/** Rust `ImportedFile`（`#[serde(rename_all = "camelCase")]`）。 */
+export interface ImportedFile {
+  /** 稳定资产 ID：同一路径 + 大小 + mtime 重复导入结果一致。 */
+  assetId: string;
+  /** 登记进索引的路径（copy 模式下是 `<root>/imports/...`）。 */
+  path: string;
+  sourcePath: string;
+  name: string;
+  size: number;
+  modifiedAt: number;
+  createdAt: number;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  mime: string | null;
+  /** 相对库根的缩略图路径，如 `thumbs/av/av-0123.webp`。 */
+  thumbPath: string | null;
+  thumbWidth: number | null;
+  thumbHeight: number | null;
+  copied: boolean;
+}
+
+export interface ImportFailureInfo {
+  path: string;
+  error: string;
+}
+
+export interface ImportSummary {
+  items: ImportedFile[];
+  failed: ImportFailureInfo[];
+  totalBytes: number;
+  thumbnails: number;
+  copied: number;
+  /** 被忽略规则挡下的顶层文件数。 */
+  ignored: number;
+  tookMs: number;
+}
+
+export interface ImportPathsArgs {
+  /** 库根：缩略图写进 `<root>/thumbs/`，copy 模式落到 `<root>/imports/`。 */
+  root: string;
+  paths: readonly string[];
+  projectId?: string | null;
+  /** true = 复制进库；false = 只登记原路径。 */
+  copy?: boolean;
+  ignore?: readonly string[];
+}
+
+export interface PathMove {
+  from: string;
+  to: string;
+}
+
+export interface TrashReport {
+  moved: PathMove[];
+  failed: ImportFailureInfo[];
+}
+
+export interface DeleteReport {
+  deleted: number;
+  failed: ImportFailureInfo[];
+}
+
+function hashString(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0;
+  }
+  return hash;
+}
+
+function mockImportSummary(args: ImportPathsArgs): ImportSummary {
+  const now = Date.now();
+  const items: ImportedFile[] = args.paths
+    .map((raw) => raw.trim())
+    .filter((path) => path.length > 0)
+    .map((path, index) => {
+      const name = path.split(/[\\/]/).pop() ?? path;
+      const type = assetTypeOf(path);
+      return {
+        assetId: `av-demo-${(hashString(path) >>> 0).toString(36)}`,
+        path,
+        sourcePath: path,
+        name,
+        size: 256 * 1024 + ((name.length * 7919) % (9 * 1024 * 1024)),
+        modifiedAt: now - index * 36_00_000,
+        createdAt: now,
+        width: type === "image" ? 1920 : null,
+        height: type === "image" ? 1080 : null,
+        durationMs: type === "video" ? 18_000 : null,
+        mime: null,
+        thumbPath: null,
+        thumbWidth: null,
+        thumbHeight: null,
+        copied: false,
+      };
+    });
+  return {
+    items,
+    failed: [],
+    totalBytes: items.reduce((sum, item) => sum + item.size, 0),
+    thumbnails: 0,
+    copied: 0,
+    ignored: 0,
+    tookMs: 0,
+  };
+}
+
+/**
+ * 递归导入：目录展开、stat、缩略图、copy 模式复制，全部在 Rust 里做。
+ * 进度经 `assetvault://import-progress` 事件推送；浏览器里退回 mock。
+ */
+export async function importPaths(
+  args: ImportPathsArgs,
+  onProgress?: (progress: ImportProgress) => void,
+): Promise<BridgeResult<ImportSummary>> {
+  if (!bridgeAvailable()) {
+    return { data: mockImportSummary(args), mocked: true };
+  }
+  let unlisten: (() => void) | undefined;
+  try {
+    if (onProgress) {
+      const { listen } = await import("@tauri-apps/api/event");
+      unlisten = await listen<ImportProgress>(
+        ASSETVAULT_IMPORT_PROGRESS_EVENT,
+        (event) => onProgress(event.payload),
+      );
+    }
+    const data = await invoke<ImportSummary>(ASSETVAULT_COMMANDS.importPaths, {
+      root: args.root,
+      paths: [...args.paths],
+      projectId: args.projectId ?? null,
+      copy: args.copy ?? false,
+      ignore: [...(args.ignore ?? [])],
+    });
+    return { data, mocked: false };
+  } finally {
+    unlisten?.();
+  }
+}
+
+/** 读 `<root>/assetvault-library.json`；不存在返回 null（首次打开库）。 */
+export async function loadLibrary(root: string): Promise<string | null> {
+  if (!bridgeAvailable()) return null;
+  const data = await invoke<string | null>(ASSETVAULT_COMMANDS.loadLibrary, {
+    root,
+  });
+  return data ?? null;
+}
+
+/** 原子写库文件（临时文件 + rename）。返回 false 表示宿主不可用。 */
+export async function saveLibrary(root: string, json: string): Promise<boolean> {
+  if (!bridgeAvailable()) return false;
+  await invoke<null>(ASSETVAULT_COMMANDS.saveLibrary, { root, json });
+  return true;
+}
+
+/** 缩略图转 data URL（`data:image/webp;base64,...`）；不可用返回 null。 */
+export async function thumbDataUrl(path: string): Promise<string | null> {
+  if (!bridgeAvailable()) return null;
+  const data = await invoke<string | null>(
+    ASSETVAULT_COMMANDS.thumbDataUrl,
+    { path },
+  );
+  return data ?? null;
+}
+
+/** 预览用：读源文件转 data URL（图片/视频/音频）；超过 maxBytes 或宿主不可用返回 null。 */
+export async function mediaDataUrl(
+  path: string,
+  maxBytes = 0,
+): Promise<string | null> {
+  if (!bridgeAvailable()) return null;
+  const data = await invoke<string | null>(
+    ASSETVAULT_COMMANDS.mediaDataUrl,
+    { path, maxBytes },
+  );
+  return data ?? null;
+}
+
+/** 真移动到 `<root>/trash/<批次>/`；返回 from→to 映射，前端据此改索引路径。 */
+export async function trashPaths(
+  root: string,
+  paths: readonly string[],
+): Promise<BridgeResult<TrashReport>> {
+  if (!bridgeAvailable()) {
+    return { data: { moved: [], failed: [] }, mocked: true };
+  }
+  const data = await invoke<TrashReport>(ASSETVAULT_COMMANDS.trashPaths, {
+    root,
+    paths: [...paths],
+  });
+  return { data, mocked: false };
+}
+
+/** 彻底删除（不可撤销）；Rust 侧有盘符根/系统目录护栏。 */
+export async function deletePaths(
+  paths: readonly string[],
+): Promise<BridgeResult<DeleteReport>> {
+  if (!bridgeAvailable()) {
+    return { data: { deleted: 0, failed: [] }, mocked: true };
+  }
+  const data = await invoke<DeleteReport>(ASSETVAULT_COMMANDS.deletePaths, {
+    paths: [...paths],
+  });
+  return { data, mocked: false };
+}
+
+/** 把文件移动到指定目标（回收站还原用）；返回最终落点。 */
+export async function movePath(
+  from: string,
+  to: string,
+): Promise<BridgeResult<string | null>> {
+  if (!bridgeAvailable()) return { data: null, mocked: true };
+  const data = await invoke<string>(ASSETVAULT_COMMANDS.movePath, {
+    from,
+    to,
+  });
+  return { data: data ?? null, mocked: false };
 }

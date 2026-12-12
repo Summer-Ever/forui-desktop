@@ -61,6 +61,11 @@ export interface Asset {
   height: number | null;
   durationMs: number | null;
   thumbPath: string | null;
+  /**
+   * 移入回收站前的原路径（spec D：真移动后靠它还原）。
+   * 未移动过 / 从未进过回收站时为 null 或缺失。
+   */
+  previousPath?: string | null;
   isMissing: boolean;
   isDeleted: boolean;
   deletedAt: number | null;
@@ -133,6 +138,35 @@ export interface LibrarySettings {
   watchFolders: boolean;
   /** 上次使用的导入方式。 */
   importMode: ImportMode;
+  /** 上次的浏览视图（spec E：视图状态落盘，重开窗口原样恢复）。 */
+  lastView: LibraryViewState | null;
+  /** 上次导入/回收站操作的确认偏好（spec D：默认真移动、真删除）。 */
+  trashOptions: TrashOptions | null;
+}
+
+/** 素材库浏览视图的可持久化片段。 */
+export interface LibraryViewState {
+  smartView: SmartView;
+  /** 选中项目时 `smartView` 固定为 "all"。 */
+  projectId: string | null;
+  search: string;
+  type: AssetType | "all";
+  role: AssetRole | "all";
+  sortField: SortField;
+  ascending: boolean;
+  view: ViewMode;
+  density: Density;
+}
+
+/**
+ * 回收站/删除的行为偏好（spec D）。
+ * - `move`：把文件真移动到 `<root>/trash/`，索引记下新路径，可还原回原位置；
+ * - `index`：只把索引标成已删除，文件留在原地（旧行为，作为显式选项保留）。
+ */
+export interface TrashOptions {
+  mode: "move" | "index";
+  /** 彻底删除时是否连文件一起删。 */
+  deleteFilesOnPurge: boolean;
 }
 
 export interface ScanProgress {
@@ -176,6 +210,22 @@ export interface ImportResult {
   failed: number;
   /** 被忽略规则挡下的条目数。 */
   ignored: number;
+  /** 每个失败条目的原因（spec B：失败要让用户看见）。 */
+  failures?: readonly ImportFailure[];
+  /** 本次导入读到的总字节数（真实 stat 之和）。 */
+  totalBytes?: number;
+  /** 成功生成缩略图的文件数。 */
+  thumbnails?: number;
+  /** copy 模式下真正复制到 `<root>/imports/` 的文件数。 */
+  copied?: number;
+  /** 宿主耗时（ms）；浏览器预览为 0。 */
+  tookMs?: number;
+}
+
+/** 单个导入失败项。 */
+export interface ImportFailure {
+  path: string;
+  error: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,6 +251,10 @@ export interface LibrarySnapshot {
   scan: ScanProgress;
   lastIndexedAt: number | null;
   revision: number;
+  /** 最近一次落盘失败的原因；null 表示上次保存成功（spec A：错误必须可见）。 */
+  persistError: string | null;
+  /** 上次成功写入 `<root>/assetvault-library.json` 的时间。 */
+  lastSavedAt: number | null;
 }
 
 /* ------------------------------------------------------------------ */

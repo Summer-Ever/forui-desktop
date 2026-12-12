@@ -1,22 +1,32 @@
 /**
  * 本地索引与业务动作。
  *
- * 源应用里这一层是 `LibraryController`（ChangeNotifier）+ SQLite 仓储。移植版把
- * 「打开库 / 查询 / 写入 / 扫描进度 / 索引状态」原样搬到前端内存 + localStorage：
+ * 源应用里这一层是 `LibraryController`（ChangeNotifier）+ SQLite 仓储。移植版：
  *
  * - `runQuery` 复刻 `AssetRepository.query` 的过滤、排序、分页语义；
  * - 所有写动作与 `LibraryController` 同名同义（`trashAssets`、`moveProject`…）；
  * - `subscribe` / `getSnapshot` 适配 React 的 `useSyncExternalStore`；
- * - 真正的磁盘扫描、缩略图生成、文件监听在 `tauri-bridge.ts` 里留了接口，
- *   这里默认跑 mock 实现（见该文件顶部说明）。
- *
- * 持久化键：`forui.assetvault.library.v1`。换 Rust 后端后应改为「启动时读 index，
- * 变更时写 index」，本文件的读取/写入边界已经按这个形状分好。
+ * - **桌面宿主里索引落盘到 `<root>/assetvault-library.json`**（Rust 原子写，
+ *   见 `tauri-bridge.loadLibrary/saveLibrary`），变更 250ms 防抖后写一次；
+ *   普通浏览器里退回 localStorage（键 `forui.assetvault.library.v1`）；
+ * - 打开库时若磁盘上已有索引，则**一次性**把旧 localStorage 迁移过去并清空它；
+ * - 导入、回收站、彻底删除在桌面宿主里是真实文件操作（spec B/D）。
  */
 
 import * as React from "react";
 
 import { createMockLibrary } from "./mock-data";
+import {
+  bridgeAvailable,
+  deletePaths,
+  importPaths as bridgeImportPaths,
+  loadLibrary,
+  movePath,
+  readFileMetadata,
+  saveLibrary,
+  trashPaths,
+  type ImportProgress,
+} from "./tauri-bridge";
 import {
   matchesSearch,
   normalizeTags,
@@ -25,20 +35,25 @@ import {
   type AssetPage,
   type AssetQuery,
   type AssetRole,
+  type ImportFailure,
   type ImportRequest,
   type ImportResult,
   type LibrarySettings,
   type LibrarySnapshot,
+  type LibraryViewState,
   type LoadState,
   type Project,
   type ProjectNode,
   type ScanProgress,
   type ThumbnailRef,
+  type TrashOptions,
 } from "./types";
 
 const STORAGE_KEY = "forui.assetvault.library.v1";
 const STORAGE_VERSION = 1;
 const PAGE_SIZE = 200;
+/** 变更合并窗口：连续操作只写一次盘。 */
+const SAVE_DEBOUNCE_MS = 250;
 
 /* ------------------------------------------------------------------ */
 /* 初始状态                                                            */
@@ -60,6 +75,8 @@ const DEFAULT_SETTINGS: LibrarySettings = {
   thumbnailSize: 512,
   watchFolders: true,
   importMode: "reference",
+  lastView: null,
+  trashOptions: null,
 };
 
 interface PersistedLibrary {
@@ -83,7 +100,13 @@ function emptySnapshot(): LibrarySnapshot {
     scan: EMPTY_SCAN,
     lastIndexedAt: null,
     revision: 0,
+    persistError: null,
+    lastSavedAt: null,
   };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /* ------------------------------------------------------------------ */
@@ -312,44 +335,95 @@ function nextId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${sequence.toString(36)}`;
 }
 
-function readPersisted(): PersistedLibrary | null {
+/** 归一化任意（磁盘 / 旧 localStorage）JSON，字段缺失时退回默认值。 */
+function shapePersisted(raw: unknown): PersistedLibrary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<PersistedLibrary>;
+  if (!Array.isArray(parsed.projects) || !Array.isArray(parsed.assets)) {
+    return null;
+  }
+  return {
+    version: STORAGE_VERSION,
+    settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+    projects: parsed.projects,
+    assets: parsed.assets,
+    thumbnails: parsed.thumbnails ?? {},
+    lastIndexedAt: parsed.lastIndexedAt ?? null,
+    revision: parsed.revision ?? 0,
+  };
+}
+
+function persistedPayload(snapshot: LibrarySnapshot): PersistedLibrary {
+  return {
+    version: STORAGE_VERSION,
+    settings: snapshot.settings,
+    projects: snapshot.projects,
+    assets: snapshot.assets,
+    thumbnails: snapshot.thumbnails,
+    lastIndexedAt: snapshot.lastIndexedAt,
+    revision: snapshot.revision,
+  };
+}
+
+/** 旧版（localStorage）索引；迁移完成后立即删除，避免两份真值打架。 */
+function readLegacyPersisted(): PersistedLibrary | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedLibrary>;
     if (parsed.version !== STORAGE_VERSION) return null;
-    if (!Array.isArray(parsed.projects) || !Array.isArray(parsed.assets)) {
-      return null;
-    }
-    return {
-      version: STORAGE_VERSION,
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
-      projects: parsed.projects,
-      assets: parsed.assets,
-      thumbnails: parsed.thumbnails ?? {},
-      lastIndexedAt: parsed.lastIndexedAt ?? null,
-      revision: parsed.revision ?? 0,
-    };
+    return shapePersisted(parsed);
   } catch {
     return null;
   }
 }
 
-function writePersisted(snapshot: LibrarySnapshot): void {
+function clearLegacyPersisted(): void {
   try {
-    const payload: PersistedLibrary = {
-      version: STORAGE_VERSION,
-      settings: snapshot.settings,
-      projects: snapshot.projects,
-      assets: snapshot.assets,
-      thumbnails: snapshot.thumbnails,
-      lastIndexedAt: snapshot.lastIndexedAt,
-      revision: snapshot.revision,
-    };
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    window.localStorage.removeItem(STORAGE_KEY);
   } catch {
-    /* 存储被禁用（隐私模式）时退化为纯内存，不打断使用。 */
+    /* 存储被禁用时无所谓：反正也没写进去。 */
   }
+}
+
+function writeLegacyPersisted(snapshot: LibrarySnapshot): void {
+  try {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(persistedPayload(snapshot)),
+    );
+  } catch {
+    /* 隐私模式下退化为纯内存。 */
+  }
+}
+
+/** 从 Rust `ImportedFile` 映射成索引里的 `Asset`。 */
+function assetFromImported(
+  imported: Awaited<ReturnType<typeof bridgeImportPaths>>["data"]["items"][number],
+  request: ImportRequest,
+  addedAt: number,
+): Asset {
+  return {
+    id: imported.assetId,
+    projectId: request.projectId,
+    path: imported.path,
+    originalName: imported.name,
+    alias: null,
+    note: null,
+    tags: [],
+    type: assetTypeForPath(imported.path),
+    role: request.role,
+    size: imported.size,
+    modifiedAt: imported.modifiedAt,
+    addedAt,
+    width: imported.width,
+    height: imported.height,
+    durationMs: imported.durationMs,
+    thumbPath: imported.thumbPath,
+    isMissing: false,
+    isDeleted: false,
+    deletedAt: null,
+  };
 }
 
 export class AssetVaultStore {
@@ -357,6 +431,11 @@ export class AssetVaultStore {
   private readonly listeners = new Set<() => void>();
   private readonly timers = new Set<number>();
   private opened = false;
+  /** 桌面宿主：索引写 `<root>/assetvault-library.json`，导入/删除是真的。 */
+  private hostMode = false;
+  private saveTimer: number | null = null;
+  private saving = false;
+  private saveQueued = false;
 
   getSnapshot = (): LibrarySnapshot => this.snapshot;
 
@@ -367,6 +446,11 @@ export class AssetVaultStore {
     };
   };
 
+  /** 当前是否跑在桌面宿主（页面据此标注「演示数据 / 真实磁盘」）。 */
+  isHostMode(): boolean {
+    return this.hostMode;
+  }
+
   /* ---------------- 内部 ---------------- */
 
   private emit(): void {
@@ -375,7 +459,7 @@ export class AssetVaultStore {
 
   private commit(patch: Partial<LibrarySnapshot>, persist = true): void {
     this.snapshot = { ...this.snapshot, ...patch };
-    if (persist) writePersisted(this.snapshot);
+    if (persist) this.scheduleSave();
     this.emit();
   }
 
@@ -386,6 +470,74 @@ export class AssetVaultStore {
       ...produce(this.snapshot),
       revision: this.snapshot.revision + 1,
     });
+  }
+
+  /* ---------------- 持久化（A） ---------------- */
+
+  private scheduleSave(): void {
+    if (!this.hostMode) {
+      writeLegacyPersisted(this.snapshot);
+      return;
+    }
+    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushSave();
+    }, SAVE_DEBOUNCE_MS);
+  }
+
+  /** 立即写盘；并发调用会排队，不会丢最后一次变更。 */
+  async flushSave(): Promise<void> {
+    if (!this.hostMode) return;
+    if (this.saving) {
+      this.saveQueued = true;
+      return;
+    }
+    this.saving = true;
+    try {
+      const root = this.snapshot.settings.root;
+      const json = JSON.stringify(persistedPayload(this.snapshot));
+      const ok = await saveLibrary(root, json);
+      if (!ok) {
+        this.commit(
+          { persistError: "库文件写入失败：桌面宿主不可用" },
+          false,
+        );
+        return;
+      }
+      this.commit(
+        { persistError: null, lastSavedAt: Date.now() },
+        false,
+      );
+    } catch (error) {
+      this.commit(
+        { persistError: `库文件写入失败：${errorMessage(error)}` },
+        false,
+      );
+    } finally {
+      this.saving = false;
+      if (this.saveQueued) {
+        this.saveQueued = false;
+        this.scheduleSave();
+      }
+    }
+  }
+
+  private applyPersisted(persisted: PersistedLibrary): void {
+    this.commit(
+      {
+        status: "ready" satisfies LoadState,
+        error: null,
+        settings: persisted.settings,
+        projects: persisted.projects,
+        assets: persisted.assets,
+        thumbnails: persisted.thumbnails,
+        lastIndexedAt: persisted.lastIndexedAt,
+        revision: persisted.revision + 1,
+        scan: EMPTY_SCAN,
+      },
+      false,
+    );
   }
 
   private later(callback: () => void, delayMs: number): void {
@@ -408,22 +560,17 @@ export class AssetVaultStore {
   open(): void {
     if (this.opened && this.snapshot.status !== "error") return;
     this.opened = true;
+    this.hostMode = bridgeAvailable();
     this.commit({ status: "loading", error: null }, false);
+    if (this.hostMode) {
+      void this.hydrateFromHost();
+      return;
+    }
     this.later(() => {
       try {
-        const persisted = readPersisted();
+        const persisted = readLegacyPersisted();
         if (persisted) {
-          this.commit({
-            status: "ready",
-            error: null,
-            settings: persisted.settings,
-            projects: persisted.projects,
-            assets: persisted.assets,
-            thumbnails: persisted.thumbnails,
-            lastIndexedAt: persisted.lastIndexedAt,
-            revision: persisted.revision + 1,
-            scan: EMPTY_SCAN,
-          });
+          this.applyPersisted(persisted);
           return;
         }
         const mock = createMockLibrary();
@@ -442,7 +589,7 @@ export class AssetVaultStore {
         this.commit(
           {
             status: "error" satisfies LoadState,
-            error: error instanceof Error ? error.message : String(error),
+            error: errorMessage(error),
           },
           false,
         );
@@ -450,8 +597,61 @@ export class AssetVaultStore {
     }, 240);
   }
 
-  /** 重建索引：把演示库恢复成初始状态（真实实现应重扫所有绑定文件夹）。 */
+  /** 桌面宿主：读 `<root>/assetvault-library.json`；首次打开做一次 localStorage 迁移。 */
+  private async hydrateFromHost(): Promise<void> {
+    const root = this.snapshot.settings.root;
+    try {
+      const raw = await loadLibrary(root);
+      const disk = raw ? shapePersisted(JSON.parse(raw)) : null;
+      if (disk) {
+        this.applyPersisted(disk);
+        // 磁盘已是唯一真值：旧 localStorage 索引清掉，避免下次再被读到。
+        clearLegacyPersisted();
+        this.commit({ lastSavedAt: Date.now() }, false);
+        return;
+      }
+      const legacy = readLegacyPersisted();
+      if (legacy) {
+        this.applyPersisted(legacy);
+        clearLegacyPersisted();
+        this.scheduleSave();
+        return;
+      }
+      // 全新库：空索引 + 立刻落一份文件，让「库根」目录真实存在。
+      this.commit(
+        {
+          status: "ready",
+          error: null,
+          settings: DEFAULT_SETTINGS,
+          projects: [],
+          assets: [],
+          thumbnails: {},
+          lastIndexedAt: null,
+          revision: 1,
+          scan: EMPTY_SCAN,
+        },
+        false,
+      );
+      this.scheduleSave();
+    } catch (error) {
+      this.commit(
+        {
+          status: "error" satisfies LoadState,
+          error: `读取库文件失败：${errorMessage(error)}`,
+          persistError: `读取库文件失败：${errorMessage(error)}`,
+        },
+        false,
+      );
+    }
+  }
+
+  /** 重建索引：桌面宿主里重新读盘；浏览器里把演示库恢复成初始状态。 */
   rebuildIndex(): void {
+    if (this.hostMode) {
+      this.opened = false;
+      this.open();
+      return;
+    }
     this.commit({ status: "loading", error: null }, false);
     this.later(() => {
       const mock = createMockLibrary();
@@ -480,6 +680,19 @@ export class AssetVaultStore {
   updateSettings(patch: Partial<LibrarySettings>): void {
     this.mutate((snapshot) => ({
       settings: { ...snapshot.settings, ...patch },
+    }));
+  }
+
+  /** spec E：视图状态落盘（重开窗口原样恢复）。 */
+  updateViewState(view: LibraryViewState): void {
+    this.mutate((snapshot) => ({
+      settings: { ...snapshot.settings, lastView: view },
+    }));
+  }
+
+  setTrashOptions(options: TrashOptions): void {
+    this.mutate((snapshot) => ({
+      settings: { ...snapshot.settings, trashOptions: options },
     }));
   }
 
@@ -583,7 +796,8 @@ export class AssetVaultStore {
     return changed;
   }
 
-  deleteAssetsForever(ids: readonly string[]): number {
+  /** 只从索引里移除（不动文件）；真实删除的收尾步骤。 */
+  private removeAssetsFromIndex(ids: readonly string[]): number {
     const target = new Set(ids);
     const removed = this.snapshot.assets.filter((asset) => target.has(asset.id));
     if (removed.length === 0) return 0;
@@ -599,6 +813,155 @@ export class AssetVaultStore {
       ),
     }));
     return removed.length;
+  }
+
+  /* ---------------- D：真实文件移动 / 删除 ---------------- */
+
+  /**
+   * 移入回收站（spec D）：桌面宿主里把文件**真的**移到 `<root>/trash/<批次>/`，
+   * 并改写索引里的登记路径（原路径记在 `previousPath`，还原时移回去）。
+   * 宿主不可用 / 用户显式选 index 模式时退化为「只改索引」。
+   */
+  async trashAssetsWithFiles(
+    ids: readonly string[],
+    options: { moveFiles?: boolean } = {},
+  ): Promise<{ indexed: number; moved: number; failed: number }> {
+    const mode = this.snapshot.settings.trashOptions?.mode ?? "move";
+    const moveFiles = options.moveFiles ?? mode === "move";
+    const targets = this.snapshot.assets.filter(
+      (asset) =>
+        ids.includes(asset.id) && !asset.isDeleted && !asset.isMissing,
+    );
+    const indexed = this.trashAssets(ids);
+    if (!this.hostMode || !moveFiles || targets.length === 0) {
+      return { indexed, moved: 0, failed: 0 };
+    }
+    const report = await trashPaths(
+      this.snapshot.settings.root,
+      targets.map((asset) => asset.path),
+    );
+    const movedByFrom = new Map(
+      report.data.moved.map((move) => [move.from, move.to]),
+    );
+    if (movedByFrom.size > 0) {
+      this.mutate((snapshot) => ({
+        assets: snapshot.assets.map((asset) => {
+          const next = movedByFrom.get(asset.path);
+          if (!next) return asset;
+          return {
+            ...asset,
+            previousPath: asset.path,
+            path: next,
+            isMissing: false,
+          };
+        }),
+      }));
+    }
+    return {
+      indexed,
+      moved: report.data.moved.length,
+      failed: report.data.failed.length,
+    };
+  }
+
+  /** 从回收站还原：有 `previousPath` 的（真移动过的）文件先移回原位置。 */
+  async restoreAssetsWithFiles(
+    ids: readonly string[],
+  ): Promise<{ indexed: number; movedBack: number; failed: number }> {
+    const targets = this.snapshot.assets.filter(
+      (asset) => ids.includes(asset.id) && asset.isDeleted && asset.previousPath,
+    );
+    let movedBack = 0;
+    let failed = 0;
+    const restored = new Map<string, string>();
+    if (this.hostMode) {
+      for (const asset of targets) {
+        try {
+          const result = await movePath(asset.path, asset.previousPath!);
+          const finalPath = result.data ?? asset.previousPath!;
+          restored.set(asset.id, finalPath);
+          movedBack += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    }
+    const indexed = this.restoreAssets(ids);
+    if (restored.size > 0) {
+      this.mutate((snapshot) => ({
+        assets: snapshot.assets.map((asset) => {
+          const next = restored.get(asset.id);
+          return next ? { ...asset, path: next, previousPath: null } : asset;
+        }),
+      }));
+    }
+    return { indexed, movedBack, failed };
+  }
+
+  /**
+   * 彻底删除（spec D）：桌面宿主里连文件一起删；Rust 侧有盘符根/系统目录护栏。
+   * 失败的文件留在回收站里也能看到，不会静默。
+   */
+  async deleteAssetsForever(
+    ids: readonly string[],
+    options: { deleteFiles?: boolean } = {},
+  ): Promise<{ removed: number; deleted: number; failed: number }> {
+    const deleteFiles =
+      options.deleteFiles ??
+      (this.snapshot.settings.trashOptions?.deleteFilesOnPurge ?? true);
+    const targets = this.snapshot.assets.filter((asset) =>
+      ids.includes(asset.id),
+    );
+    let deleted = 0;
+    let failed = 0;
+    if (this.hostMode && deleteFiles && targets.length > 0) {
+      const report = await deletePaths(targets.map((asset) => asset.path));
+      deleted = Number(report.data.deleted);
+      failed = report.data.failed.length;
+    }
+    const removed = this.removeAssetsFromIndex(ids);
+    return { removed, deleted, failed };
+  }
+
+  /** 桌面宿主：重新读盘 stat；文件不在或读不到时标记丢失。 */
+  async refreshAssetFileFromDisk(
+    assetId: string,
+  ): Promise<{ missing: boolean; error: string | null }> {
+    const asset = this.snapshot.assets.find(
+      (candidate) => candidate.id === assetId,
+    );
+    if (!asset) return { missing: true, error: null };
+    if (!this.hostMode) {
+      return { ...this.refreshAssetFile(assetId), error: null };
+    }
+    try {
+      const metadata = (await readFileMetadata(asset.path)).data;
+      this.mutate((snapshot) => ({
+        assets: snapshot.assets.map((candidate) =>
+          candidate.id !== assetId
+            ? candidate
+            : {
+                ...candidate,
+                isMissing: false,
+                size: metadata.size || candidate.size,
+                modifiedAt: metadata.modifiedAt || candidate.modifiedAt,
+                width: metadata.width ?? candidate.width,
+                height: metadata.height ?? candidate.height,
+                durationMs: metadata.durationMs ?? candidate.durationMs,
+              },
+        ),
+      }));
+      return { missing: false, error: null };
+    } catch (error) {
+      this.mutate((snapshot) => ({
+        assets: snapshot.assets.map((candidate) =>
+          candidate.id === assetId
+            ? { ...candidate, isMissing: true }
+            : candidate,
+        ),
+      }));
+      return { missing: true, error: errorMessage(error) };
+    }
   }
 
   setProjectCover(projectId: string, assetId: string | null): void {
@@ -820,21 +1183,60 @@ export class AssetVaultStore {
     return { projects: trashedProjects.size, assets: trashedAssets };
   }
 
+  /** 清空回收站（spec D）：桌面宿主里连文件一起删，浏览器里只清索引。 */
+  async purgeTrashWithFiles(options: {
+    deleteFiles?: boolean;
+  } = {}): Promise<{
+    projects: number;
+    assets: number;
+    deleted: number;
+    failed: number;
+  }> {
+    const deleteFiles =
+      options.deleteFiles ??
+      (this.snapshot.settings.trashOptions?.deleteFilesOnPurge ?? true);
+    const trashedAssets = this.snapshot.assets.filter((asset) => asset.isDeleted);
+    let deleted = 0;
+    let failed = 0;
+    if (this.hostMode && deleteFiles && trashedAssets.length > 0) {
+      const report = await deletePaths(trashedAssets.map((asset) => asset.path));
+      deleted = Number(report.data.deleted);
+      failed = report.data.failed.length;
+    }
+    const purged = this.purgeTrash();
+    return {
+      projects: purged.projects,
+      assets: purged.assets,
+      deleted,
+      failed,
+    };
+  }
+
   /* ---------------- 导入 / 扫描 ---------------- */
 
   /**
-   * 导入一批路径。
+   * 导入一批路径（目录会递归展开）。
    *
-   * mock 语义：把路径当文件名解析出类型与大小，已登记过的路径计入 skipped，
-   * 忽略规则命中的计入 ignored；真实实现改为 `tauri-bridge.scanDirectory` +
-   * `readFileMetadata`。
+   * - 桌面宿主（spec B）：Rust `assetvault_import_paths` 做递归展开 / stat /
+   *   缩略图生成 / copy 复制，进度经 `assetvault://import-progress` 回推；
+   * - 浏览器：退回本地 mock 语义（只把路径登记进索引）。
    */
-  importPaths(
+  async importPaths(
     request: ImportRequest,
     options: { ignoreRules?: readonly string[] } = {},
-  ): ImportResult {
+  ): Promise<ImportResult> {
     this.assertReady();
-    const ignoreRules = options.ignoreRules ?? this.snapshot.settings.ignoreRules;
+    const ignoreRules = [
+      ...(options.ignoreRules ?? this.snapshot.settings.ignoreRules),
+    ];
+    if (this.hostMode) return this.importPathsFromHost(request, ignoreRules);
+    return this.importPathsMock(request, ignoreRules);
+  }
+
+  private importPathsMock(
+    request: ImportRequest,
+    ignoreRules: readonly string[],
+  ): ImportResult {
     const existing = new Set(this.snapshot.assets.map((asset) => asset.path));
     const now = Date.now();
     const created: Asset[] = [];
@@ -918,7 +1320,133 @@ export class AssetVaultStore {
     return { imported: created.length, skipped, failed, ignored };
   }
 
-  /** 扫描绑定文件夹：先跑一段可观察的进度，再走 importPaths。 */
+  /** 桌面宿主：真实递归导入（spec B）+ 进度回推。 */
+  private async importPathsFromHost(
+    request: ImportRequest,
+    ignoreRules: readonly string[],
+  ): Promise<ImportResult> {
+    const root = this.snapshot.settings.root;
+    const existingIds = new Set(this.snapshot.assets.map((asset) => asset.id));
+    const now = Date.now();
+    const started = performance.now();
+    const failures: ImportFailure[] = [];
+    const created: Asset[] = [];
+    const thumbnails: Record<string, ThumbnailRef> = {};
+    let skipped = 0;
+
+    this.commit(
+      {
+        scan: {
+          running: true,
+          scanned: 0,
+          found: 0,
+          imported: 0,
+          skipped: 0,
+          currentPath: request.paths[0] ?? null,
+          error: null,
+        },
+      },
+      false,
+    );
+
+    const onProgress = (progress: ImportProgress) => {
+      this.commit(
+        {
+          scan: {
+            running: true,
+            scanned: progress.done,
+            found: progress.total,
+            imported: progress.imported,
+            skipped: 0,
+            currentPath: progress.current,
+            error: null,
+          },
+        },
+        false,
+      );
+    };
+
+    try {
+      const result = await bridgeImportPaths(
+        {
+          root,
+          paths: request.paths,
+          projectId: request.projectId,
+          copy: request.mode === "copy",
+          ignore: ignoreRules,
+        },
+        onProgress,
+      );
+      const summary = result.data;
+      for (const imported of summary.items) {
+        if (existingIds.has(imported.assetId)) {
+          skipped += 1;
+          continue;
+        }
+        existingIds.add(imported.assetId);
+        const asset = assetFromImported(imported, request, now);
+        created.push(asset);
+        if (imported.thumbPath) {
+          thumbnails[asset.id] = {
+            assetId: asset.id,
+            path: imported.thumbPath,
+            width: imported.thumbWidth ?? 0,
+            height: imported.thumbHeight ?? 0,
+            generatedAt: now,
+          };
+        }
+      }
+      failures.push(...summary.failed);
+
+      this.commit({
+        assets: [...created, ...this.snapshot.assets],
+        thumbnails: { ...this.snapshot.thumbnails, ...thumbnails },
+        settings: { ...this.snapshot.settings, importMode: request.mode },
+        scan: {
+          running: false,
+          scanned: summary.items.length + failures.length,
+          found: summary.items.length + failures.length + summary.ignored,
+          imported: created.length,
+          skipped,
+          currentPath: null,
+          error:
+            failures.length > 0 ? `${failures.length} 个文件导入失败` : null,
+        },
+        lastIndexedAt: now,
+        revision: this.snapshot.revision + 1,
+      });
+
+      return {
+        imported: created.length,
+        skipped,
+        failed: failures.length,
+        ignored: Number(summary.ignored),
+        failures,
+        totalBytes: Number(summary.totalBytes),
+        thumbnails: Number(summary.thumbnails),
+        copied: Number(summary.copied),
+        tookMs: Math.round(performance.now() - started),
+      };
+    } catch (error) {
+      const message = errorMessage(error);
+      this.commit(
+        {
+          scan: { ...EMPTY_SCAN, error: `导入失败：${message}` },
+          persistError: `导入失败：${message}`,
+        },
+        false,
+      );
+      return {
+        imported: 0,
+        skipped: 0,
+        failed: request.paths.length,
+        ignored: 0,
+        failures: request.paths.map((path) => ({ path, error: message })),
+      };
+    }
+  }
+
+  /** 扫描绑定文件夹：桌面宿主里是真实递归导入；浏览器里跑一段演示进度。 */
   scanProjectFolder(projectId: string): void {
     const project = this.snapshot.projects.find(
       (candidate) => candidate.id === projectId,
@@ -934,6 +1462,20 @@ export class AssetVaultStore {
         },
         false,
       );
+      return;
+    }
+    if (this.hostMode) {
+      void this.importPaths({
+        paths: [folder],
+        projectId,
+        role: "material",
+        mode: this.snapshot.settings.importMode,
+      }).catch((error: unknown) => {
+        this.commit(
+          { scan: { ...EMPTY_SCAN, error: `扫描失败：${errorMessage(error)}` } },
+          false,
+        );
+      });
       return;
     }
     this.commit({
@@ -971,26 +1513,27 @@ export class AssetVaultStore {
         const paths = Array.from({ length: 6 }, (_, index) =>
           `${folder}\\${mockFolderEntry(index + 1)}`,
         );
-        const result = this.importPaths({
+        void this.importPaths({
           paths,
           projectId,
           role: "material",
           mode: this.snapshot.settings.importMode,
-        });
-        this.commit(
-          {
-            scan: {
-              running: false,
-              scanned: total,
-              found: result.imported + result.skipped,
-              imported: result.imported,
-              skipped: result.skipped,
-              currentPath: null,
-              error: null,
+        }).then((result) => {
+          this.commit(
+            {
+              scan: {
+                running: false,
+                scanned: total,
+                found: result.imported + result.skipped,
+                imported: result.imported,
+                skipped: result.skipped,
+                currentPath: null,
+                error: null,
+              },
             },
-          },
-          false,
-        );
+            false,
+          );
+        });
         return;
       }
       this.later(tick, 220);

@@ -19,7 +19,7 @@
         "shadow": true,
         "fullscreen": false,
         "theme": null,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ]
   },

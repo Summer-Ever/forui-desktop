@@ -52,9 +52,16 @@ import {
   IMPORT_MODE_HINT,
   IMPORT_MODE_LABEL,
   type ImportMode,
+  type TrashOptions,
 } from "@/apps/assetvault/types";
 
 const MODE_OPTIONS: readonly ImportMode[] = ["reference", "copy"];
+
+const TRASH_MODE_OPTIONS: readonly TrashOptions["mode"][] = ["move", "index"];
+const TRASH_MODE_LABEL: Record<TrashOptions["mode"], string> = {
+  move: "真移动到 trash/",
+  index: "仅索引移除",
+};
 
 const THUMBNAIL_OPTIONS = [256, 512, 1024] as const;
 
@@ -74,6 +81,9 @@ export function AssetVaultLibraryPage() {
   const [thumbnailSize, setThumbnailSize] = React.useState("512");
   const [watchFolders, setWatchFolders] = React.useState(true);
   const [importMode, setImportMode] = React.useState<ImportMode>("reference");
+  const [trashMode, setTrashMode] =
+    React.useState<TrashOptions["mode"]>("move");
+  const [deleteOnPurge, setDeleteOnPurge] = React.useState(true);
   const [initialized, setInitialized] = React.useState(false);
   const [rebuilding, setRebuilding] = React.useState(false);
   const [confirmPurge, setConfirmPurge] = React.useState(false);
@@ -86,6 +96,8 @@ export function AssetVaultLibraryPage() {
     setThumbnailSize(String(settings.thumbnailSize));
     setWatchFolders(settings.watchFolders);
     setImportMode(settings.importMode);
+    setTrashMode(settings.trashOptions?.mode ?? "move");
+    setDeleteOnPurge(settings.trashOptions?.deleteFilesOnPurge ?? true);
     setInitialized(true);
   }, [initialized, library.settings, ready]);
 
@@ -156,6 +168,8 @@ export function AssetVaultLibraryPage() {
     setThumbnailSize(String(settings.thumbnailSize));
     setWatchFolders(settings.watchFolders);
     setImportMode(settings.importMode);
+    setTrashMode(settings.trashOptions?.mode ?? "move");
+    setDeleteOnPurge(settings.trashOptions?.deleteFilesOnPurge ?? true);
     notify({ title: "已恢复为当前已保存设置" });
   }
 
@@ -325,6 +339,64 @@ export function AssetVaultLibraryPage() {
                 {IMPORT_MODE_HINT[importMode]} 导入页仍可临时覆盖。
               </p>
             </div>
+
+            <Separator />
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-foreground">
+                移入回收站时的文件处理
+              </span>
+              <SegmentedControl
+                label="回收站文件策略"
+                value={trashMode}
+                disabled={!ready}
+                onValueChange={(value) => {
+                  setTrashMode(value);
+                  assetVaultStore.setTrashOptions({
+                    mode: value,
+                    deleteFilesOnPurge: deleteOnPurge,
+                  });
+                  notify({ title: `回收站：${TRASH_MODE_LABEL[value]}` });
+                }}
+                options={TRASH_MODE_OPTIONS.map((value) => ({
+                  value,
+                  label: TRASH_MODE_LABEL[value],
+                }))}
+              />
+              <p className="text-2xs leading-relaxed text-muted-foreground">
+                {trashMode === "move"
+                  ? "文件会移动到库根目录的 trash/ 子目录；还原时移回原路径。"
+                  : "只把资产移出索引，磁盘文件保持原位，还原只是恢复索引。"}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-foreground">
+                  彻底删除时同时删磁盘文件
+                </span>
+                <p className="text-2xs text-muted-foreground">
+                  关闭后「彻底删除」只清理索引与缩略图，文件保留。
+                </p>
+              </div>
+              <Switch
+                checked={deleteOnPurge}
+                disabled={!ready}
+                aria-label="彻底删除时同时删磁盘文件"
+                onCheckedChange={(checked) => {
+                  setDeleteOnPurge(checked);
+                  assetVaultStore.setTrashOptions({
+                    mode: trashMode,
+                    deleteFilesOnPurge: checked,
+                  });
+                  notify({
+                    title: checked
+                      ? "彻底删除会同时删磁盘文件"
+                      : "彻底删除只清理索引",
+                  });
+                }}
+              />
+            </div>
           </section>
 
           <section className="flex flex-col gap-3 rounded-xl border border-border bg-card/40 p-3">
@@ -415,16 +487,33 @@ export function AssetVaultLibraryPage() {
                           setConfirmPurge(true);
                           notify({
                             title: "再次点击以确认清空回收站",
-                            description: `将彻底删除 ${status?.trashed ?? 0} 项资产及其缩略图引用。`,
+                            description: `将彻底删除 ${status?.trashed ?? 0} 项资产及其缩略图引用${deleteOnPurge ? "，并删除磁盘文件" : ""}。`,
                           });
                           return;
                         }
-                        const result = assetVaultStore.purgeTrash();
                         setConfirmPurge(false);
-                        notify({
-                          title: "回收站已清空",
-                          description: `删除 ${result.assets} 项资产、${result.projects} 个项目。`,
-                        });
+                        void assetVaultStore
+                          .purgeTrashWithFiles({ deleteFiles: deleteOnPurge })
+                          .then((result) => {
+                            notify({
+                              title: "回收站已清空",
+                              description: `删除 ${result.assets} 项资产、${result.projects} 个项目${
+                                result.deleted > 0
+                                  ? `；磁盘文件删除 ${result.deleted} 个`
+                                  : ""
+                              }${result.failed > 0 ? `，失败 ${result.failed} 个` : ""}。`,
+                            });
+                          })
+                          .catch((error: unknown) => {
+                            notify({
+                              destructive: true,
+                              title: "清空回收站失败",
+                              description:
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error),
+                            });
+                          });
                       }}
                     >
                       <Trash2 className="size-3.5" />

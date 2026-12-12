@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod detect;
+pub mod import;
 pub mod logs;
 pub mod process;
 pub mod store;

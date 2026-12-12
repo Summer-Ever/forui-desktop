@@ -10,6 +10,9 @@ import * as React from "react";
 import { getBackend, type DeleteTunnelOptions } from "./backend";
 import type {
   CloudflaredStatus,
+  ImportCandidate,
+  ImportMode,
+  ImportReport,
   RuntimeLogLine,
   TunnelDeckSettings,
   TunnelDraft,
@@ -150,6 +153,24 @@ function tunnelById(id: string | null): TunnelInfo | null {
 
 export const tunnelDeckActions = {
   refresh,
+
+  /** 关掉阻塞错误条（用户确认后）。 */
+  dismissError(): void {
+    commit({ error: null });
+  },
+
+  async scanLegacyConfigs(): Promise<ImportCandidate[]> {
+    return getBackend().scanLegacyConfigs();
+  },
+
+  async importLegacyConfigs(
+    paths: readonly string[],
+    mode: ImportMode,
+  ): Promise<ImportReport> {
+    const report = await getBackend().importLegacyConfigs(paths, { mode });
+    await refresh();
+    return report;
+  },
 
   toggle(id: string): Promise<void> {
     const tunnel = tunnelById(id);

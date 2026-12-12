@@ -55,6 +55,15 @@ export interface TunnelInfo {
   state: TunnelRunState;
   createdAt: string;
   logPath: string;
+  /** 兜底 ingress 的 service；null = `http_status:404`。 */
+  catchAll?: string | null;
+  /** 从旧版 `config*.yml` 导入时的源文件路径；手工创建为 null。 */
+  importedFrom?: string | null;
+  importedAt?: string | null;
+  /** 导入时的 `size:mtime` 指纹，用于幂等判定（只读展示）。 */
+  importFingerprint?: string | null;
+  /** 凭据 JSON 是否真的存在；false 时禁止启动。 */
+  credentialsExists?: boolean;
 }
 
 /** 新建/编辑向导收集的字段。 */
@@ -64,7 +73,55 @@ export interface TunnelDraft {
   /** 创建后自动写 DNS CNAME；编辑时不可用（源应用同样只在创建时提供）。 */
   autoDns: boolean;
   autoStart: boolean;
+  /** Cloudflare 隧道 UUID；留空表示本地生成（仅用于全新隧道）。 */
+  uuid?: string;
+  /** 凭据 JSON 路径；留空用 `%USERPROFILE%\.cloudflared\<uuid>.json`。 */
+  credentialsFile?: string;
+  /** 兜底 ingress service；留空表示 `http_status:404`。 */
+  catchAll?: string;
 }
+
+/** 旧配置来源分类。 */
+export type LegacyConfigKind = "main" | "backup" | "other";
+
+/** 导入模式：复制到 TunnelDeck（可编辑）/ 引用原文件（只读启动）。 */
+export type ImportMode = "copy" | "reference";
+
+/** `td_scan_legacy_configs` 的返回项。 */
+export interface ImportCandidate {
+  path: string;
+  kind: LegacyConfigKind;
+  size: number;
+  modifiedMs: number;
+  tunnel: string | null;
+  credentialsFile: string | null;
+  credentialsExists: boolean;
+  routes: TunnelRoute[];
+  catchAll: string | null;
+  warnings: string[];
+  alreadyImported: boolean;
+  parseError: string | null;
+  defaultSelected: boolean;
+}
+
+/** `td_import_legacy_configs` 的返回项。 */
+export interface ImportReport {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  tunnels: TunnelInfo[];
+  warnings: string[];
+  backupPath: string | null;
+  cloudflaredPath: string | null;
+  credentialsMissing: string[];
+}
+
+export const LEGACY_CONFIG_KIND_LABEL: Record<LegacyConfigKind, string> = {
+  main: "主配置",
+  backup: "备份",
+  other: "其它",
+};
 
 /** 应用设置；由 `settings_update` 命令或本地 mock 持久化。 */
 export interface TunnelDeckSettings {

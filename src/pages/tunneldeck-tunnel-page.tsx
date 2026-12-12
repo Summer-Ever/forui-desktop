@@ -15,6 +15,8 @@ import {
 
 import { DataTable } from "@/components/data-table/data-table";
 import type { DataTableColumn } from "@/components/data-table/types";
+import { Field } from "@/components/form/field";
+import { ValidatedInput } from "@/components/form/validated-input";
 import { SectionHeader } from "@/components/section-header";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -52,6 +54,7 @@ import {
   type TunnelRoute,
   type TunnelRunState,
 } from "@/apps/tunneldeck/types";
+import { validateCatchAll } from "@/apps/tunneldeck/validation";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -110,9 +113,44 @@ export default function TunnelDeckDetailPage() {
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   const [removeRemote, setRemoveRemote] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [editingCatchAll, setEditingCatchAll] = React.useState(false);
+  const [catchAllDraft, setCatchAllDraft] = React.useState("");
+  const [savingCatchAll, setSavingCatchAll] = React.useState(false);
 
   const tunnel = deck.tunnels.find((item) => item.id === tunnelId) ?? null;
   const busy = tunnel ? deck.busyIds.includes(tunnel.id) : false;
+  const catchAll = tunnel?.catchAll?.trim() || "http_status:404";
+  const catchAllError = validateCatchAll(catchAllDraft);
+  const credentialsMissing = tunnel?.credentialsExists === false;
+
+  React.useEffect(() => {
+    setEditingCatchAll(false);
+    setCatchAllDraft(tunnel?.catchAll ?? "");
+  }, [tunnel?.id, tunnel?.catchAll]);
+
+  async function saveCatchAll(): Promise<void> {
+    if (!tunnel || catchAllError) return;
+    setSavingCatchAll(true);
+    try {
+      await tunnelDeckActions.update(tunnel.id, {
+        name: tunnel.name,
+        routes: tunnel.routes.map((item) => ({ ...item })),
+        autoDns: false,
+        autoStart: tunnel.autoStart,
+        catchAll: catchAllDraft.trim() || undefined,
+      });
+      setEditingCatchAll(false);
+      notify({ title: "已更新兜底规则" });
+    } catch (error) {
+      notify({
+        title: "兜底规则保存失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setSavingCatchAll(false);
+    }
+  }
 
   async function copy(label: string, value: string): Promise<void> {
     try {
@@ -219,6 +257,29 @@ export default function TunnelDeckDetailPage() {
       value: tunnel.credentialsFile ?? "未配置（依赖 cert.pem 或内联凭据）",
       copy: tunnel.credentialsFile ?? undefined,
     },
+    ...(tunnel.importedFrom
+      ? [
+          {
+            label: "导入来源",
+            value: (
+              <span>
+                {tunnel.importedFrom}
+                {tunnel.importedAt ? (
+                  <span className="ml-2 text-muted-foreground">
+                    · {formatDateTime(tunnel.importedAt)}
+                  </span>
+                ) : null}
+                {tunnel.importFingerprint ? (
+                  <span className="ml-2 font-mono text-2xs text-muted-foreground">
+                    {tunnel.importFingerprint}
+                  </span>
+                ) : null}
+              </span>
+            ),
+            copy: tunnel.importedFrom,
+          },
+        ]
+      : []),
     {
       label: "日志文件",
       value: tunnel.logPath,
@@ -269,7 +330,7 @@ export default function TunnelDeckDetailPage() {
     <div className="page-pad flex flex-col gap-4">
       <SectionHeader
         title={tunnel.name}
-        subtitle={`${tunnel.managed ? "TunnelDeck 托管" : "只读默认配置"} · ${tunnel.configPath}`}
+        subtitle={`${tunnel.managed ? "TunnelDeck 托管" : tunnel.importedFrom ? "引用导入 · 外部 YAML" : "只读默认配置"} · ${tunnel.configPath}`}
         trailing={
           <>
             <Button
@@ -307,7 +368,14 @@ export default function TunnelDeckDetailPage() {
             <Button
               type="button"
               variant={isActive(tunnel.state) ? "destructive" : "default"}
-              disabled={busy}
+              disabled={
+                busy || (credentialsMissing && !isActive(tunnel.state))
+              }
+              title={
+                credentialsMissing && !isActive(tunnel.state)
+                  ? "凭据文件不存在，无法启动"
+                  : undefined
+              }
               onClick={() => void runToggle()}
             >
               {isActive(tunnel.state) ? (
@@ -345,10 +413,24 @@ export default function TunnelDeckDetailPage() {
       {tunnel.managed ? null : (
         <Alert
           variant="info"
-          title="只读的默认配置"
-          description="它来自 ~/.cloudflared/config.yml 或外部 YAML。TunnelDeck 不会改写它的文件；如需完整管理，请新建托管隧道。"
+          title={
+            tunnel.importedFrom ? "引用模式导入的配置" : "只读的默认配置"
+          }
+          description={
+            tunnel.importedFrom
+              ? `配置仍由 ${tunnel.importedFrom} 持有：TunnelDeck 只读取并启动它，改名/改规则请直接编辑原 YAML；从列表删除只会移除这条记录，原文件与凭据不受影响。`
+              : "它来自 ~/.cloudflared/config.yml 或外部 YAML。TunnelDeck 不会改写它的文件；如需完整管理，请新建托管隧道。"
+          }
         />
       )}
+
+      {credentialsMissing ? (
+        <Alert
+          variant="warning"
+          title="缺少隧道凭据"
+          description={`未在 ${tunnel.credentialsFile ?? "(未登记路径)"} 找到凭据 JSON；启动会被拒绝。请把导出的 <uuid>.json 放回该路径，或删除后重新导入。`}
+        />
+      ) : null}
 
       {deck.error ? (
         <Alert
@@ -483,7 +565,7 @@ export default function TunnelDeckDetailPage() {
             <CardTitle className="text-sm">Ingress 规则</CardTitle>
             <CardDescription className="text-xs">
               按顺序匹配；未命中任何 hostname 的请求会落到 catch-all 的{" "}
-              <span className="font-mono">http_status:404</span>。
+              <span className="font-mono">{catchAll}</span>。
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -529,6 +611,82 @@ export default function TunnelDeckDetailPage() {
             }
             caption="Ingress 规则"
           />
+          <div className="flex flex-wrap items-center gap-3 border-t border-border p-3">
+            <Badge variant="outline" className="shrink-0">
+              兜底规则
+            </Badge>
+            {editingCatchAll ? (
+              <>
+                <Field
+                  label="兜底 service"
+                  hint="兜底规则匹配所有未命中的请求；留空表示 http_status:404"
+                  error={catchAllError}
+                  className="min-w-56 flex-1"
+                >
+                  <ValidatedInput
+                    value={catchAllDraft}
+                    placeholder="http_status:404"
+                    autoComplete="off"
+                    autoFocus
+                    onChange={(event) => setCatchAllDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void saveCatchAll();
+                      }
+                      if (event.key === "Escape") setEditingCatchAll(false);
+                    }}
+                  />
+                </Field>
+                <div className="flex items-center gap-2 self-start pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingCatchAll || Boolean(catchAllError)}
+                    onClick={() => void saveCatchAll()}
+                  >
+                    <Check aria-hidden="true" />
+                    {savingCatchAll ? "保存中…" : "保存"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingCatchAll}
+                    onClick={() => {
+                      setCatchAllDraft(tunnel.catchAll ?? "");
+                      setEditingCatchAll(false);
+                    }}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
+                  {catchAll}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!tunnel.managed || busy}
+                  title={
+                    tunnel.managed
+                      ? "修改兜底 service"
+                      : "只读配置无法修改，请编辑原 YAML"
+                  }
+                  onClick={() => {
+                    setCatchAllDraft(tunnel.catchAll ?? "");
+                    setEditingCatchAll(true);
+                  }}
+                >
+                  修改兜底
+                </Button>
+              </>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -631,8 +789,10 @@ export default function TunnelDeckDetailPage() {
               </span>
               <span className="text-xs text-muted-foreground">
                 {tunnel.managed
-                  ? "删除会移除本地 YAML、凭据引用与日志；正在运行的进程会先停止。"
-                  : "默认配置是只读的，无法从 TunnelDeck 删除。"}
+                  ? "删除会移除本地 YAML 与日志；正在运行的进程会先停止。"
+                  : tunnel.importedFrom
+                    ? "该隧道引用外部 YAML，只读；删除条目不会改动原文件。"
+                    : "默认配置是只读的，无法从 TunnelDeck 删除。"}
               </span>
             </div>
             {confirmingDelete ? null : (
@@ -640,7 +800,7 @@ export default function TunnelDeckDetailPage() {
                 type="button"
                 variant="destructive"
                 size="sm"
-                disabled={!tunnel.managed || busy}
+                disabled={(!tunnel.managed && !tunnel.importedFrom) || busy}
                 onClick={() => setConfirmingDelete(true)}
               >
                 <Trash2 aria-hidden="true" />
@@ -653,13 +813,20 @@ export default function TunnelDeckDetailPage() {
               <span className="text-sm font-medium text-foreground">
                 确认删除 {tunnel.name}？
               </span>
-              <label className="flex items-center gap-2 text-sm text-foreground">
-                <Checkbox
-                  checked={removeRemote}
-                  onCheckedChange={(checked) => setRemoveRemote(checked === true)}
-                />
-                同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
-              </label>
+              {tunnel.managed ? (
+                <label className="flex items-center gap-2 text-sm text-foreground">
+                  <Checkbox
+                    checked={removeRemote}
+                    onCheckedChange={(checked) => setRemoveRemote(checked === true)}
+                  />
+                  同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
+                </label>
+              ) : null}
+              {removeRemote ? (
+                <span className="text-xs text-destructive">
+                  该能力尚未实现：勾选后本次删除会被拒绝，请取消勾选仅删除本地配置。
+                </span>
+              ) : null}
               <div className="flex justify-end gap-2">
                 <Button
                   type="button"

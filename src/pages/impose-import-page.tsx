@@ -31,6 +31,8 @@ import type { PageMeta } from "@/lib/page-meta";
 import { formatBytes, kindOf, totalBytes, totalPageCount } from "@/apps/impose/model";
 import type { QueueFile } from "@/apps/impose/model";
 import { addFiles, clearFiles, fileSummary, moveFile, removeFile, setParams, useImposeState } from "@/apps/impose/store";
+import { bridgeAvailable, mediaDataUrl } from "@/apps/assetvault/tauri-bridge";
+import { useHostDrop } from "@/apps/assetvault/use-host-drop";
 
 const ACCEPT = ".pdf,.epub,.jpg,.jpeg,.png,.webp,.gif,.avif";
 const KIND_LABEL: Record<QueueFile["kind"], string> = { pdf: "PDF", epub: "EPUB", image: "图片" };
@@ -178,6 +180,47 @@ export function ImposeImportPage() {
   const errors = state.files.filter((file) => file.status === "error");
   const notes = state.files.filter((file) => file.note);
   const bytes = totalBytes(state.files);
+
+  // Tauri 接管系统拖放后不再向 DOM 派发 drop；用 onDragDropEvent 拿路径，
+  // 再经 assetvault_media_data_url 读回字节，复用同一套导入流程。
+  // 浏览器里 bridgeAvailable() 为 false，HTML5 onDrop 仍然生效。
+  useHostDrop({
+    onPaths: (paths) => {
+      void ingestPaths(paths);
+    },
+    onActiveChange: setPageDragging,
+  });
+
+  async function ingestPaths(paths: readonly string[]) {
+    if (!bridgeAvailable() || paths.length === 0) return;
+    const entries: Entry[] = [];
+    const failed: string[] = [];
+    for (const path of paths) {
+      try {
+        const dataUrl = await mediaDataUrl(path, 48 * 1024 * 1024);
+        if (!dataUrl) throw new Error("unreadable");
+        const comma = dataUrl.indexOf(",");
+        const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : "";
+        const binary = atob(base64);
+        const buffer = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          buffer[index] = binary.charCodeAt(index);
+        }
+        const name = path.split(/[\\/]/).pop() ?? path;
+        entries.push({ name, bytes: buffer });
+      } catch {
+        failed.push(path);
+      }
+    }
+    if (failed.length > 0) {
+      notify({
+        destructive: true,
+        title: `有 ${failed.length} 个路径无法读取`,
+        description: "文件夹请先解压或重试；单个文件最大 48 MB。",
+      });
+    }
+    await ingestEntries(entries);
+  }
 
   async function ingestEntries(entries: Entry[]) {
     if (entries.length === 0) return;

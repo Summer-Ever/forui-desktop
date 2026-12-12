@@ -84,6 +84,71 @@ pub fn file_name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
+/// epoch ms -> `20261213-025500`（UTC），用作回收站批次目录名。
+pub fn timestamp_slug(ms: i64) -> String {
+    let days = div_floor(ms, 86_400_000);
+    let millis_of_day = ms - days * 86_400_000;
+    let (year, month, day) = civil_from_days(days);
+    let secs = millis_of_day / 1000;
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+fn div_floor(value: i64, divisor: i64) -> i64 {
+    let quotient = value / divisor;
+    if value % divisor != 0 && (value < 0) != (divisor < 0) {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
+/// Howard Hinnant 的 `civil_from_days`（days since 1970-01-01）。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// 标准 Base64（带 `=` 填充）。
+///
+/// 缩略图 data URL 走这里：Tauri 2 的 WebView2 若未开 `assetProtocol`，
+/// `<img src="file://...">` 会被拦；把几十 KB 的 webp 直接内联成 data URL 最稳。
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// 缩略图文件名清洗：assetId 可能来自前端，绝不允许 `..` 或路径分隔符逃出目录。
 pub fn sanitize_file_stem(raw: &str) -> Option<String> {
     let cleaned: String = raw

@@ -10,6 +10,34 @@ import type { TunnelRoute } from "./types";
 const HOSTNAME_PATTERN =
   /^(?=.{1,253}$)(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 隧道 UUID：空表示本地生成；填写时必须是标准 8-4-4-4-12 格式。 */
+export function validateTunnelUuid(value: string): string | null {
+  const uuid = value.trim();
+  if (!uuid) return null;
+  if (!UUID_PATTERN.test(uuid)) {
+    return "UUID 格式应为 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
+  }
+  return null;
+}
+
+/** 凭据文件路径：空表示用 `%USERPROFILE%\.cloudflared\<uuid>.json`。 */
+export function validateCredentialsFile(value: string): string | null {
+  const path = value.trim();
+  if (!path) return null;
+  if (!/\.json$/i.test(path)) return "凭据文件应为 cloudflared 导出的 .json";
+  return null;
+}
+
+/** 兜底 ingress：空表示 `http_status:404`；填写时与 service 同规则。 */
+export function validateCatchAll(value: string): string | null {
+  const service = value.trim();
+  if (!service) return null;
+  return validateService(service);
+}
+
 export function validateTunnelName(value: string): string | null {
   const name = value.trim();
   if (!name) return "请输入隧道名称";
@@ -51,14 +79,25 @@ export function validateRoutePath(value: string): string | null {
   return null;
 }
 
-/** 路由整体校验：至少一条、半填行、重复 hostname+path。 */
-export function validateRoutes(routes: TunnelRoute[]): string | null {
-  if (routes.length === 0) return "至少配置一条路由";
+/**
+ * 路由整体校验：至少一条、半填行、重复 hostname+path。
+ *
+ * `allowEmpty` 用于「仅兜底」的配置：没有 hostname 路由时，只要 ingress 末尾
+ * 有 catch-all service 也是合法配置（cloudflared 接受）。
+ */
+export function validateRoutes(
+  routes: TunnelRoute[],
+  options: { allowEmpty?: boolean } = {},
+): string | null {
+  if (routes.length === 0) {
+    return options.allowEmpty ? null : "至少配置一条路由";
+  }
   const seen = new Set<string>();
   for (const [index, route] of routes.entries()) {
     const hostname = route.hostname.trim().toLowerCase();
     const service = route.service.trim();
     if (!hostname && !service) {
+      if (options.allowEmpty) continue;
       if (routes.length === 1) return "至少配置一条路由";
       return `第 ${index + 1} 行为空，请填写或删除`;
     }

@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::assetvault::probe::{probe_media, webp_dimensions};
 use crate::assetvault::types::ThumbnailMeta;
-use crate::assetvault::util::{epoch_ms, hidden_cmd, sanitize_file_stem};
+use crate::assetvault::util::{base64_encode, epoch_ms, hidden_cmd, sanitize_file_stem};
 
 const DEFAULT_MAX_EDGE: u32 = 512;
 const MIN_MAX_EDGE: u32 = 32;
@@ -141,6 +141,128 @@ fn render(source: &Path, output: &Path, kind: &str, max_edge: u32) -> Result<(),
 
 fn output_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// 供导入流程复用：把缩略图渲染到任意目标路径（库根 `<root>/thumbs/...`），
+/// 父目录自动创建；这是 `libraryRoot` 落点的实现入口（`generate` 仍写 app_config_dir）。
+pub fn render_to(source: &Path, output: &Path, kind: &str, max_edge: u32) -> Result<(), String> {
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("创建缩略图目录失败 ({}): {err}", parent.display()))?;
+    }
+    let max_edge = match max_edge {
+        0 => DEFAULT_MAX_EDGE,
+        value => value.clamp(MIN_MAX_EDGE, MAX_MAX_EDGE),
+    };
+    render(source, output, kind, max_edge)
+}
+
+/// `assetvault_thumb_data_url`：把落盘的缩略图读成 `data:image/webp;base64,...`。
+///
+/// 方案 A：前端 `<img>` 直接吃 data URL，不需要 `assetProtocol` / `convertFileSrc`，
+/// 也绕开 WebView2 对 `file://` 的限制。文件不存在/为空时返回 null（前端回落类型图标）。
+#[tauri::command]
+pub async fn assetvault_thumb_data_url(path: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || thumb_data_url(&path))
+        .await
+        .map_err(|err| format!("thumb task failed: {err}"))?
+}
+
+fn thumb_data_url(path: &str) -> Result<Option<String>, String> {
+    /// 超过 32MB 的“缩略图”一定是选错了文件，宁可不显示也不把内存撑爆。
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let target = PathBuf::from(path);
+    if !target.is_file() {
+        return Ok(None);
+    }
+    let size = std::fs::metadata(&target)
+        .map_err(|err| format!("读取缩略图失败 {path}: {err}"))?
+        .len();
+    if size == 0 || size > MAX_BYTES {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&target).map_err(|err| format!("读取缩略图失败 {path}: {err}"))?;
+    let mime = match target
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        _ => "image/webp",
+    };
+    Ok(Some(format!(
+        "data:{mime};base64,{}",
+        base64_encode(&bytes)
+    )))
+}
+
+/// `assetvault_media_data_url`：预览 Lightbox 用——把源文件读成 data URL。
+///
+/// 不启用 `assetProtocol`（避免为整个磁盘开 scope），代价是文件要过一次 IPC；
+/// 因此超过 `max_bytes`（默认 48MB）时返回 null，前端提示改用系统播放器。
+#[tauri::command]
+pub async fn assetvault_media_data_url(
+    path: String,
+    max_bytes: u64,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || media_data_url(&path, max_bytes))
+        .await
+        .map_err(|err| format!("media task failed: {err}"))?
+}
+
+fn media_data_url(path: &str, max_bytes: u64) -> Result<Option<String>, String> {
+    const DEFAULT_MAX_BYTES: u64 = 48 * 1024 * 1024;
+    let limit = if max_bytes == 0 {
+        DEFAULT_MAX_BYTES
+    } else {
+        max_bytes
+    };
+    let target = PathBuf::from(path);
+    if !target.is_file() {
+        return Ok(None);
+    }
+    let size = std::fs::metadata(&target)
+        .map_err(|err| format!("读取文件失败 {path}: {err}"))?
+        .len();
+    if size == 0 || size > limit {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&target).map_err(|err| format!("读取文件失败 {path}: {err}"))?;
+    Ok(Some(format!(
+        "data:{};base64,{}",
+        media_mime(&target),
+        base64_encode(&bytes)
+    )))
+}
+
+fn media_mime(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        _ => "application/octet-stream",
+    }
 }
 
 /// 读缩略图尺寸：优先 ffprobe，其次 webp 文件头（VP8X/VP8）。

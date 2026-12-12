@@ -619,7 +619,16 @@ pub fn run() {
       assetvault::watch::assetvault_unwatch_library,
       assetvault::ops::assetvault_open_path,
       assetvault::ops::assetvault_reveal_path,
-      // TunnelDeck（13 个命令；契约见 src/apps/tunneldeck/tauri-backend.ts）
+      // AssetVault Phase 1：库索引落盘 / 真实导入 / 缩略图 data URL / 回收站与删除
+      assetvault::store::assetvault_load_library,
+      assetvault::store::assetvault_save_library,
+      assetvault::ingest::assetvault_import_paths,
+      assetvault::thumb::assetvault_thumb_data_url,
+      assetvault::thumb::assetvault_media_data_url,
+      assetvault::ops::assetvault_trash_paths,
+      assetvault::ops::assetvault_delete_paths,
+      assetvault::ops::assetvault_move_path,
+      // TunnelDeck（15 个命令；契约见 src/apps/tunneldeck/tauri-backend.ts）
       tunneldeck::commands::td_snapshot,
       tunneldeck::commands::td_start_tunnel,
       tunneldeck::commands::td_stop_tunnel,
@@ -632,7 +641,9 @@ pub fn run() {
       tunneldeck::commands::td_detect_cloudflared,
       tunneldeck::commands::td_set_cloudflared_path,
       tunneldeck::commands::td_login_cloudflare,
-      tunneldeck::commands::td_save_settings
+      tunneldeck::commands::td_save_settings,
+      tunneldeck::commands::td_scan_legacy_configs,
+      tunneldeck::commands::td_import_legacy_configs
     ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。
     // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。

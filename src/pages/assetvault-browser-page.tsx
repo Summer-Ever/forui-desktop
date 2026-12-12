@@ -81,6 +81,9 @@ import {
   useLibrary,
 } from "@/apps/assetvault/library-store";
 import { openPath, revealPath } from "@/apps/assetvault/tauri-bridge";
+import { PreviewLightbox } from "@/apps/assetvault/preview-lightbox";
+import { useHostDrop } from "@/apps/assetvault/use-host-drop";
+import { useAssetThumbnail } from "@/apps/assetvault/use-thumbnail";
 import {
   ASSET_ROLE_LABEL,
   ASSET_TYPE_LABEL,
@@ -94,6 +97,7 @@ import {
   type AssetRole,
   type AssetType,
   type Density,
+  type LibraryViewState,
   type Project,
   type SmartView,
   type SortField,
@@ -178,6 +182,10 @@ export function AssetVaultBrowserPage() {
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
+  const [previewId, setPreviewId] = React.useState<string | null>(null);
+  /** Shift 区间选择的锚点（最后一次无修饰点击的资产）。 */
+  const anchorRef = React.useRef<string | null>(null);
+  const viewRestoredRef = React.useRef(false);
 
   const tree = React.useMemo(
     () => buildProjectTree(library.projects),
@@ -246,6 +254,74 @@ export function AssetVaultBrowserPage() {
 
   const { activeDraft, setActiveDraft } = useInspectorDraft(activeAsset);
 
+  const previewAsset = React.useMemo(
+    () => library.assets.find((asset) => asset.id === previewId) ?? null,
+    [previewId, library.assets],
+  );
+
+  /* ---------------- 视图状态落盘（spec E） ---------------- */
+
+  // 首次 ready：用 settings.lastView 恢复上次的视图/筛选/密度。
+  React.useEffect(() => {
+    if (viewRestoredRef.current || library.status !== "ready") return;
+    viewRestoredRef.current = true;
+    const last = library.settings.lastView;
+    if (!last) return;
+    if (last.smartView) setSmartView(last.smartView);
+    setProjectId(last.projectId ?? null);
+    if (last.search) setSearch(last.search);
+    if (last.type) setType(last.type);
+    if (last.role) setRole(last.role);
+    if (last.sortField) setSortField(last.sortField);
+    if (typeof last.ascending === "boolean") setAscending(last.ascending);
+    if (last.view) setView(last.view);
+    if (last.density) setDensity(last.density);
+  }, [library.settings.lastView, library.status]);
+
+  // 变更后落盘（store 内部 250ms 防抖 + 原子写）。
+  React.useEffect(() => {
+    if (!viewRestoredRef.current || library.status !== "ready") return;
+    const next: LibraryViewState = {
+      smartView,
+      projectId,
+      search,
+      type,
+      role,
+      sortField,
+      ascending,
+      view,
+      density,
+    };
+    const current = library.settings.lastView;
+    if (
+      current &&
+      current.smartView === next.smartView &&
+      current.projectId === next.projectId &&
+      current.search === next.search &&
+      current.type === next.type &&
+      current.role === next.role &&
+      current.sortField === next.sortField &&
+      current.ascending === next.ascending &&
+      current.view === next.view &&
+      current.density === next.density
+    ) {
+      return;
+    }
+    assetVaultStore.updateViewState(next);
+  }, [
+    ascending,
+    density,
+    library.settings.lastView,
+    library.status,
+    projectId,
+    role,
+    search,
+    smartView,
+    sortField,
+    type,
+    view,
+  ]);
+
   React.useEffect(() => {
     if (inspectorOpen && selectedIds.length > 0 && !activeAsset) {
       setActiveId(selectedIds[selectedIds.length - 1] ?? null);
@@ -264,6 +340,161 @@ export function AssetVaultBrowserPage() {
     });
     setInspectorOpen(true);
   }
+
+  /* ---------------- 选择模型 / 预览 / 键盘（spec E） ---------------- */
+
+  function selectRangeTo(asset: Asset) {
+    const ids = page.items.map((item) => item.id);
+    const anchorIndex = anchorRef.current ? ids.indexOf(anchorRef.current) : -1;
+    const targetIndex = ids.indexOf(asset.id);
+    if (anchorIndex < 0 || targetIndex < 0) {
+      setSelectedIds([asset.id]);
+      return;
+    }
+    const start = Math.min(anchorIndex, targetIndex);
+    const end = Math.max(anchorIndex, targetIndex);
+    setSelectedIds(ids.slice(start, end + 1));
+  }
+
+  /** 行/卡片点击：Shift 区间、Ctrl/Cmd 追加、普通点击单选。 */
+  function activateAsset(asset: Asset, event: React.MouseEvent | null) {
+    const range = event?.shiftKey ?? false;
+    const additive = Boolean(event?.metaKey || event?.ctrlKey);
+    setActiveId(asset.id);
+    if (range) {
+      selectRangeTo(asset);
+      return;
+    }
+    anchorRef.current = asset.id;
+    if (additive) {
+      setSelectedIds((previous) =>
+        previous.includes(asset.id)
+          ? previous.filter((id) => id !== asset.id)
+          : [...previous, asset.id],
+      );
+      return;
+    }
+    setSelectedIds([asset.id]);
+  }
+
+  function selectAllVisible() {
+    setSelectedIds(page.items.map((asset) => asset.id));
+  }
+
+  function setAnchorRefCurrent(assetId: string) {
+    anchorRef.current = assetId;
+  }
+
+  function toggleSelected(assetId: string) {
+    setSelectedIds((previous) =>
+      previous.includes(assetId)
+        ? previous.filter((id) => id !== assetId)
+        : [...previous, assetId],
+    );
+  }
+
+  function clearSelection() {
+    setSelectedIds([]);
+    anchorRef.current = null;
+  }
+
+  function openPreview(asset: Asset) {
+    setActiveId(asset.id);
+    setPreviewId(asset.id);
+  }
+
+  function moveActive(step: number) {
+    const ids = page.items.map((asset) => asset.id);
+    if (ids.length === 0) return;
+    const currentIndex = activeId ? ids.indexOf(activeId) : -1;
+    const nextIndex =
+      currentIndex < 0
+        ? 0
+        : Math.min(ids.length - 1, Math.max(0, currentIndex + step));
+    const next = page.items[nextIndex];
+    if (!next) return;
+    setActiveId(next.id);
+    setSelectedIds([next.id]);
+    anchorRef.current = next.id;
+    document
+      .querySelector<HTMLElement>(`[data-asset-id="${next.id}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }
+
+  // 键盘导航：↑↓←→ 移动、Space/Enter 预览、Ctrl+A 全选、Esc 清空、Delete 入回收站。
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        if (event.key === "Escape") target.blur();
+        return;
+      }
+      if (event.key === "Escape") {
+        if (previewId) {
+          setPreviewId(null);
+          event.preventDefault();
+          return;
+        }
+        clearSelection();
+        setInspectorOpen(false);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        selectAllVisible();
+        return;
+      }
+      if (
+        event.key === "ArrowDown" ||
+        event.key === "ArrowRight" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowLeft"
+      ) {
+        event.preventDefault();
+        moveActive(
+          event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1,
+        );
+        return;
+      }
+      if (event.key === " " || event.key === "Enter") {
+        if (activeAsset) {
+          event.preventDefault();
+          openPreview(activeAsset);
+        }
+        return;
+      }
+      if (event.key === "Delete" && selectedIds.length > 0) {
+        event.preventDefault();
+        void handleTrash(selectedIds);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAsset, activeId, page.items, previewId, selectedIds]);
+
+  // 宿主窗口拖放（spec C）：路径落到导入页，避免在浏览页静默丢弃。
+  useHostDrop({
+    onPaths: (paths) => {
+      if (paths.length === 0) return;
+      try {
+        sessionStorage.setItem(
+          "assetvault:pending-paths",
+          JSON.stringify(paths),
+        );
+      } catch {
+        // sessionStorage 不可用时仍然跳转，用户可手动粘贴。
+      }
+      notify({ title: `收到 ${paths.length} 个路径`, description: "已转到导入页" });
+      window.location.hash = "#/assetvault-import";
+    },
+  });
 
   function clearFilters() {
     setSearch("");
@@ -295,30 +526,124 @@ export function AssetVaultBrowserPage() {
     }
   }
 
-  function handleTrash(ids: readonly string[]) {
+  async function handleTrash(ids: readonly string[]) {
     if (ids.length === 0) return;
-    const changed = assetVaultStore.trashAssets(ids);
     setSelectedIds([]);
     setActiveId(null);
     setInspectorOpen(false);
-    notify({
-      icon: <Trash2 className="size-3.5" />,
-      title: `已移入回收站 ${changed} 项`,
-      description: "元数据与缩略图保留，源文件未被删除。",
-    });
+    try {
+      const result = await assetVaultStore.trashAssetsWithFiles(ids);
+      notify({
+        icon: <Trash2 className="size-3.5" />,
+        title: `已移入回收站 ${result.indexed} 项`,
+        description:
+          result.moved > 0
+            ? `其中 ${result.moved} 个文件已真移动到库内 trash/，还原会放回原路径。`
+            : "仅索引移入回收站（源文件未动，设置里可切换为真移动）。",
+      });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "移入回收站失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
-  function contextMenuFor(asset: Asset) {
-    return [
+  async function handleRestore(ids: readonly string[]) {
+    if (ids.length === 0) return;
+    try {
+      const result = await assetVaultStore.restoreAssetsWithFiles(ids);
+      notify({
+        title: `已还原 ${result.indexed} 项`,
+        description:
+          result.movedBack > 0
+            ? `其中 ${result.movedBack} 个文件已移回原路径。`
+            : undefined,
+      });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "还原失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function handleDeleteForever(ids: readonly string[]) {
+    if (ids.length === 0) return;
+    const deleteFiles =
+      assetVaultStore.getSnapshot().settings.trashOptions
+        ?.deleteFilesOnPurge ?? true;
+    const confirmed = window.confirm(
+      deleteFiles
+        ? `彻底删除 ${ids.length} 项？磁盘上的文件会一并删除，且不可撤销。`
+        : `从索引中彻底删除 ${ids.length} 项？（磁盘文件保留）`,
+    );
+    if (!confirmed) return;
+    try {
+      const result = await assetVaultStore.deleteAssetsForever(ids, {
+        deleteFiles,
+      });
+      setSelectedIds([]);
+      setActiveId(null);
+      setInspectorOpen(false);
+      notify({
+        title: `已彻底删除 ${result.removed} 项`,
+        description:
+          result.deleted > 0
+            ? `磁盘文件删除 ${result.deleted} 个${result.failed > 0 ? `，失败 ${result.failed} 个` : ""}`
+            : "磁盘文件未删除（按回收站设置）。",
+      });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "彻底删除失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function copyText(value: string, successTitle: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      notify({ title: successTitle, description: value });
+    } catch {
+      notify({ title: successTitle, description: value });
+    }
+  }
+
+  function contextMenuFor(asset: Asset): ContextMenuItem[] {
+    const items: ContextMenuItem[] = [
       {
         label: "打开",
         icon: <ExternalLink className="size-3.5" />,
         onSelect: () => void handleOpenFile(asset),
       },
       {
+        label: "预览（Space）",
+        icon: <ImageIcon className="size-3.5" />,
+        onSelect: () => openPreview(asset),
+      },
+      {
         label: "在资源管理器中显示",
         icon: <FolderSearch className="size-3.5" />,
         onSelect: () => void handleReveal(asset),
+      },
+      {
+        label: "在检查器中打开",
+        icon: <FileText className="size-3.5" />,
+        onSelect: () => openInspector(asset, false),
+      },
+      {
+        label: "复制路径",
+        icon: <FileQuestion className="size-3.5" />,
+        onSelect: () => void copyText(asset.path, "已复制路径"),
+      },
+      {
+        label: "复制文件名",
+        icon: <FileQuestion className="size-3.5" />,
+        onSelect: () => void copyText(asset.originalName, "已复制文件名"),
       },
       {
         label: "设为项目封面",
@@ -331,20 +656,55 @@ export function AssetVaultBrowserPage() {
         },
       },
       {
-        label: asset.isDeleted ? "还原" : "移入回收站",
-        icon: asset.isDeleted ? <RotateCcw className="size-3.5" /> : <Trash2 className="size-3.5" />,
-        separatorBefore: true,
-        destructive: !asset.isDeleted,
+        label: "重新读取元数据",
+        icon: <RefreshCw className="size-3.5" />,
         onSelect: () => {
-          if (asset.isDeleted) {
-            assetVaultStore.restoreAssets([asset.id]);
-            notify({ title: "已还原" });
-          } else {
-            handleTrash([asset.id]);
-          }
+          void assetVaultStore
+            .refreshAssetFileFromDisk(asset.id)
+            .then((result) =>
+              notify({
+                title: result.missing ? "文件不可读" : "元数据已更新",
+                description: result.error ?? asset.path,
+              }),
+            );
+        },
+      },
+      {
+        label: "定位到所属项目",
+        icon: <FolderOpen className="size-3.5" />,
+        disabled: !asset.projectId,
+        onSelect: () => {
+          if (!asset.projectId) return;
+          setSelectedIds([]);
+          setProjectId(asset.projectId);
+          setSmartView("all");
         },
       },
     ];
+
+    if (asset.isDeleted) {
+      items.push({
+        label: "还原",
+        icon: <RotateCcw className="size-3.5" />,
+        separatorBefore: true,
+        onSelect: () => void handleRestore([asset.id]),
+      });
+      items.push({
+        label: "彻底删除…",
+        icon: <Trash2 className="size-3.5" />,
+        destructive: true,
+        onSelect: () => void handleDeleteForever([asset.id]),
+      });
+    } else {
+      items.push({
+        label: "移入回收站",
+        icon: <Trash2 className="size-3.5" />,
+        separatorBefore: true,
+        destructive: true,
+        onSelect: () => void handleTrash([asset.id]),
+      });
+    }
+    return items;
   }
 
   /* ---------------- 派生展示 ---------------- */
@@ -383,7 +743,7 @@ export function AssetVaultBrowserPage() {
                 variant="ghost"
                 className="h-8 gap-1.5 px-2.5 text-xs"
                 onClick={() => {
-                  window.location.hash = "#/assetvault-library";
+                  window.location.hash = "#/assetvault-settings";
                 }}
               >
                 <ScanLine className="size-3.5" />
@@ -392,6 +752,14 @@ export function AssetVaultBrowserPage() {
             </>
           }
         />
+        {library.persistError ? (
+          <Alert
+            variant="destructive"
+            className="mt-3"
+            title="库文件写入失败"
+            description={`${library.persistError}。改动仍保留在内存中；恢复桌面宿主或修复库根后，下一次修改会自动重试保存。`}
+          />
+        ) : null}
       </div>
 
       <div className="flex min-h-0 flex-1 items-stretch gap-4 px-6 pb-4 pt-4">
@@ -649,8 +1017,24 @@ export function AssetVaultBrowserPage() {
               value={view}
               onValueChange={setView}
               options={[
-                { value: "grid", label: <LayoutGrid className="size-3.5" /> },
-                { value: "list", label: <List className="size-3.5" /> },
+                {
+                  value: "grid",
+                  label: (
+                    <>
+                      <LayoutGrid className="size-3.5" />
+                      <span className="sr-only">网格</span>
+                    </>
+                  ),
+                },
+                {
+                  value: "list",
+                  label: (
+                    <>
+                      <List className="size-3.5" />
+                      <span className="sr-only">列表</span>
+                    </>
+                  ),
+                },
               ]}
             />
 
@@ -783,11 +1167,17 @@ export function AssetVaultBrowserPage() {
                     key={asset.id}
                     asset={asset}
                     density={density}
+                    root={library.settings.root}
                     selected={selectedSet.has(asset.id)}
+                    active={activeId === asset.id}
                     projectName={projectNameOf(library.projects, asset.projectId)}
                     menuItems={contextMenuFor(asset)}
-                    onOpen={(additive) => openInspector(asset, additive)}
-                    onLaunch={() => void handleOpenFile(asset)}
+                    onActivate={(event) => activateAsset(asset, event)}
+                    onPreview={() => openPreview(asset)}
+                    onToggleSelect={() => {
+                      setAnchorRefCurrent(asset.id);
+                      toggleSelected(asset.id);
+                    }}
                   />
                 ))}
               </div>
@@ -795,11 +1185,30 @@ export function AssetVaultBrowserPage() {
               <AssetList
                 assets={page.items}
                 density={density}
+                root={library.settings.root}
                 selectedSet={selectedSet}
+                activeId={activeId}
                 projects={library.projects}
+                sortField={sortField}
+                ascending={ascending}
+                onSort={(field) => {
+                  if (field !== sortField) {
+                    setSortField(field);
+                    setAscending(true);
+                  } else if (ascending) {
+                    setAscending(false);
+                  } else {
+                    setSortField("addedAt");
+                    setAscending(false);
+                  }
+                }}
                 menuItemsFor={contextMenuFor}
-                onOpen={openInspector}
-                onLaunch={(asset) => void handleOpenFile(asset)}
+                onActivate={activateAsset}
+                onPreview={openPreview}
+                onToggleSelect={(asset) => {
+                  anchorRef.current = asset.id;
+                  toggleSelected(asset.id);
+                }}
                 onSelectAll={(select) =>
                   setSelectedIds(
                     select ? page.items.map((asset) => asset.id) : [],
@@ -983,6 +1392,12 @@ export function AssetVaultBrowserPage() {
           />
         ) : null}
       </Sheet>
+
+      <PreviewLightbox
+        asset={previewAsset}
+        onClose={() => setPreviewId(null)}
+        onOpenExternal={(asset) => void handleOpenFile(asset)}
+      />
     </div>
   );
 }
@@ -1046,65 +1461,86 @@ function AssetTypeIcon({
 function AssetGridCard({
   asset,
   density,
+  root,
   selected,
+  active,
   projectName,
   menuItems,
-  onOpen,
-  onLaunch,
+  onActivate,
+  onPreview,
+  onToggleSelect,
 }: {
   asset: Asset;
   density: Density;
+  root: string;
   selected: boolean;
+  active: boolean;
   projectName: string | null;
   menuItems: ContextMenuItem[];
-  onOpen: (additive: boolean) => void;
-  onLaunch: () => void;
+  onActivate: (event: React.MouseEvent) => void;
+  onPreview: () => void;
+  onToggleSelect: () => void;
 }) {
   const compact = density === "compact";
+  const thumbnail = useAssetThumbnail(asset, root);
 
   return (
     <ContextMenu items={menuItems}>
       <div
         role="button"
-        tabIndex={0}
+        tabIndex={-1}
+        data-asset-id={asset.id}
         aria-pressed={selected}
-        onClick={(event) => onOpen(event.metaKey || event.ctrlKey)}
-        onDoubleClick={onLaunch}
+        aria-current={active ? "true" : undefined}
+        onClick={(event) => onActivate(event)}
+        onDoubleClick={onPreview}
         onKeyDown={(event) => {
-          if (event.key === "Enter") onOpen(false);
+          if (event.key === "Enter") onPreview();
         }}
         className={cn(
           "group flex min-w-0 cursor-default flex-col overflow-hidden rounded-lg border bg-background text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          selected
-            ? "border-foreground/50 ring-1 ring-foreground/15"
-            : "border-border hover:border-foreground/25",
+          active
+            ? "border-foreground/70 ring-1 ring-foreground/30"
+            : selected
+              ? "border-foreground/50 ring-1 ring-foreground/15"
+              : "border-border hover:border-foreground/25",
         )}
       >
-        <div className="relative flex aspect-[4/3] items-center justify-center bg-muted/60">
-          <AssetTypeIcon
-            type={asset.type}
-            className="size-7 text-muted-foreground/70 transition-colors group-hover:text-muted-foreground"
-          />
+        <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-muted/60">
+          {thumbnail ? (
+            <img
+              src={thumbnail}
+              alt={displayName(asset)}
+              draggable={false}
+              loading="lazy"
+              className="absolute inset-0 size-full object-cover"
+            />
+          ) : (
+            <AssetTypeIcon
+              type={asset.type}
+              className="size-7 text-muted-foreground/70 transition-colors group-hover:text-muted-foreground"
+            />
+          )}
           <span
-            className="absolute left-1.5 top-1.5"
+            className="absolute left-1.5 top-1.5 z-10"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
             <Checkbox
               checked={selected}
-              onCheckedChange={() => onOpen(true)}
+              onCheckedChange={onToggleSelect}
               aria-label={`选择 ${displayName(asset)}`}
             />
           </span>
           {asset.isMissing ? (
             <Badge
               variant="destructive"
-              className="absolute right-1.5 top-1.5 text-2xs"
+              className="absolute right-1.5 top-1.5 z-10 text-2xs"
             >
               文件丢失
             </Badge>
           ) : null}
-          <span className="num absolute bottom-1.5 right-1.5 rounded bg-background/85 px-1 text-2xs text-muted-foreground">
+          <span className="num absolute bottom-1.5 right-1.5 z-10 rounded bg-background/85 px-1 text-2xs text-muted-foreground">
             {ASSET_TYPE_LABEL[asset.type]}
           </span>
         </div>
@@ -1158,21 +1594,33 @@ const LIST_COLUMNS =
 function AssetList({
   assets,
   density,
+  root,
   selectedSet,
+  activeId,
   projects,
+  sortField,
+  ascending,
+  onSort,
   menuItemsFor,
-  onOpen,
-  onLaunch,
+  onActivate,
+  onPreview,
   onSelectAll,
+  onToggleSelect,
 }: {
   assets: readonly Asset[];
   density: Density;
+  root: string;
   selectedSet: ReadonlySet<string>;
+  activeId: string | null;
   projects: readonly Project[];
+  sortField: SortField;
+  ascending: boolean;
+  onSort: (field: SortField) => void;
   menuItemsFor: (asset: Asset) => ContextMenuItem[];
-  onOpen: (asset: Asset, additive: boolean) => void;
-  onLaunch: (asset: Asset) => void;
+  onActivate: (asset: Asset, event: React.MouseEvent | null) => void;
+  onPreview: (asset: Asset) => void;
   onSelectAll: (select: boolean) => void;
+  onToggleSelect: (asset: Asset) => void;
 }) {
   const rowHeight =
     density === "compact" ? "h-9" : density === "relaxed" ? "h-14" : "h-11";
@@ -1193,10 +1641,29 @@ function AssetList({
           onCheckedChange={(checked) => onSelectAll(checked === true)}
           aria-label="全选当前页"
         />
-        <span>名称</span>
+        <SortHeader
+          label="名称"
+          field="name"
+          sortField={sortField}
+          ascending={ascending}
+          onSort={onSort}
+        />
         <span>类型</span>
-        <span className="text-right">大小</span>
-        <span>修改时间</span>
+        <SortHeader
+          label="大小"
+          field="size"
+          sortField={sortField}
+          ascending={ascending}
+          onSort={onSort}
+          align="right"
+        />
+        <SortHeader
+          label="修改时间"
+          field="modifiedAt"
+          sortField={sortField}
+          ascending={ascending}
+          onSort={onSort}
+        />
         <span>项目</span>
       </div>
 
@@ -1205,18 +1672,22 @@ function AssetList({
           <ContextMenu key={asset.id} items={menuItemsFor(asset)}>
             <div
               role="button"
-              tabIndex={0}
+              tabIndex={-1}
+              data-asset-id={asset.id}
               aria-pressed={selectedSet.has(asset.id)}
-              onClick={(event) => onOpen(asset, event.metaKey || event.ctrlKey)}
-              onDoubleClick={() => onLaunch(asset)}
+              aria-current={activeId === asset.id ? "true" : undefined}
+              onClick={(event) => onActivate(asset, event)}
+              onDoubleClick={() => onPreview(asset)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") onOpen(asset, false);
+                if (event.key === "Enter") onPreview(asset);
               }}
               className={cn(
                 "grid cursor-default items-center gap-2 px-2 text-xs transition-colors hover:bg-secondary/40",
                 LIST_COLUMNS,
                 rowHeight,
                 selectedSet.has(asset.id) && "bg-secondary/60",
+                activeId === asset.id &&
+                  "outline outline-1 -outline-offset-1 outline-foreground/40",
               )}
             >
               <span
@@ -1225,16 +1696,13 @@ function AssetList({
               >
                 <Checkbox
                   checked={selectedSet.has(asset.id)}
-                  onCheckedChange={() => onOpen(asset, true)}
+                  onCheckedChange={() => onToggleSelect(asset)}
                   aria-label={`选择 ${displayName(asset)}`}
                 />
               </span>
 
               <span className="flex min-w-0 items-center gap-2">
-                <AssetTypeIcon
-                  type={asset.type}
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                />
+                <ListThumb asset={asset} root={root} />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium text-foreground">
                     {displayName(asset)}
@@ -1270,9 +1738,90 @@ function AssetList({
   );
 }
 
+function SortHeader({
+  label,
+  field,
+  sortField,
+  ascending,
+  onSort,
+  align = "left",
+}: {
+  label: string;
+  field: SortField;
+  sortField: SortField;
+  ascending: boolean;
+  onSort: (field: SortField) => void;
+  align?: "left" | "right";
+}) {
+  const active = sortField === field;
+  return (
+    <button
+      type="button"
+      onClick={() => onSort(field)}
+      title={`按${label}排序（再次点击切换方向）`}
+      className={cn(
+        "flex min-w-0 items-center gap-0.5 truncate rounded text-2xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        align === "right" && "justify-end text-right",
+        active && "text-foreground",
+      )}
+    >
+      <span className="truncate">{label}</span>
+      <span
+        aria-hidden="true"
+        className={cn("shrink-0", active ? "opacity-100" : "opacity-30")}
+      >
+        {!active ? "↕" : ascending ? "↑" : "↓"}
+      </span>
+    </button>
+  );
+}
+
+function ListThumb({ asset, root }: { asset: Asset; root: string }) {
+  const thumbnail = useAssetThumbnail(asset, root);
+  if (!thumbnail) {
+    return (
+      <AssetTypeIcon
+        type={asset.type}
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
+    );
+  }
+  return (
+    <img
+      src={thumbnail}
+      alt=""
+      draggable={false}
+      loading="lazy"
+      className="size-6 shrink-0 rounded border border-border object-cover"
+    />
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* 单资产检查器（源 inspector_panel.dart: _SingleAssetInspector）       */
 /* ------------------------------------------------------------------ */
+
+function InspectorPreview({ asset }: { asset: Asset }) {
+  // root 由外层传入会引入更多 prop 变更；这里直接读最近一次快照的根目录。
+  const root = assetVaultStore.getSnapshot().settings.root;
+  const thumbnail = useAssetThumbnail(asset, root);
+  if (thumbnail) {
+    return (
+      <img
+        src={thumbnail}
+        alt={displayName(asset)}
+        draggable={false}
+        className="size-full object-contain"
+      />
+    );
+  }
+  return (
+    <AssetTypeIcon
+      type={asset.type}
+      className="size-10 text-muted-foreground/60"
+    />
+  );
+}
 
 function InspectorLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -1317,11 +1866,8 @@ function SingleInspector({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex aspect-[16/10] items-center justify-center rounded-lg border border-border bg-muted/60">
-        <AssetTypeIcon
-          type={asset.type}
-          className="size-10 text-muted-foreground/60"
-        />
+      <div className="relative flex aspect-[16/10] items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/60">
+        <InspectorPreview asset={asset} />
       </div>
 
       {asset.isMissing ? (

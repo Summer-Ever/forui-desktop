@@ -5,8 +5,8 @@
  *   进程、读写 YAML、tail 日志、探测运行时。
  * - 开发实现：`mock-backend.ts`，用内存状态 + localStorage 复现同一套语义。
  *
- * Rust 命令尚未接线时（`td_snapshot` 不存在），第一次调用会自动降级到 mock，
- * 并在控制台留一条警告；接线后无需改动任何页面代码。
+ * 只有“命令未注册”（Rust 侧还没接线）才降级到 mock；其它错误一律抛给页面，
+ * 由错误条展示，避免把真实的启动失败伪装成成功。
  */
 import { isTauriHost } from "@/lib/tauri-host";
 
@@ -14,6 +14,9 @@ import { createMockBackend } from "./mock-backend";
 import { createTauriBackend } from "./tauri-backend";
 import type {
   CloudflaredStatus,
+  ImportCandidate,
+  ImportMode,
+  ImportReport,
   RuntimeLogLine,
   TunnelDeckSettings,
   TunnelDraft,
@@ -29,8 +32,8 @@ export interface DeleteTunnelOptions {
 /** 页面只依赖这个接口；换 Rust 实现时不动 UI。 */
 export interface TunnelDeckBackend {
   snapshot(): Promise<TunnelSnapshot>;
-  startTunnel(id: string): Promise<void>;
-  stopTunnel(id: string): Promise<void>;
+  startTunnel(id: string): Promise<TunnelInfo>;
+  stopTunnel(id: string): Promise<TunnelInfo>;
   createTunnel(draft: TunnelDraft): Promise<TunnelInfo>;
   updateTunnel(id: string, draft: TunnelDraft): Promise<TunnelInfo>;
   deleteTunnel(id: string, options: DeleteTunnelOptions): Promise<void>;
@@ -41,11 +44,28 @@ export interface TunnelDeckBackend {
   setCloudflaredPath(path: string | null): Promise<CloudflaredStatus>;
   loginCloudflare(): Promise<CloudflaredStatus>;
   saveSettings(settings: TunnelDeckSettings): Promise<void>;
+  /** 扫描本机旧版 cloudflared 配置（只读）。 */
+  scanLegacyConfigs(): Promise<ImportCandidate[]>;
+  /** 导入选中的旧配置；`mode=reference` 时引用原文件、只读启动。 */
+  importLegacyConfigs(
+    paths: readonly string[],
+    options: { mode: ImportMode },
+  ): Promise<ImportReport>;
+}
+
+/** Tauri 在命令未注册时抛出的错误（"Command td_xxx not found"）。 */
+function isUnknownCommand(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message : String(error ?? "");
+  if (/\btd_[a-z_]+\b/i.test(message)) {
+    return /not found|unknown|not registered|未实现|没有找到/i.test(message);
+  }
+  return /unknown command|command not found|not registered/i.test(message);
 }
 
 /**
- * 首次调用失败时永久切到 mock。仅用于 Rust 命令尚未实现时的平滑开发；
- * 后端已接线后，业务错误（例如隧道不存在）会正常抛出，不会被吞掉。
+ * 首次调用返回“未知命令”时永久切到 mock（仅限 Rust 未接线的开发期）；
+ * 业务错误（凭据缺失、隧道不存在等）照常抛出，页面显示可操作的错误条。
  */
 function withMockFallback(
   primary: TunnelDeckBackend,
@@ -59,9 +79,9 @@ function withMockFallback(
     try {
       return await call(active);
     } catch (error) {
-      if (active === primary) {
+      if (active === primary && isUnknownCommand(error)) {
         console.warn(
-          "[tunneldeck] Tauri 后端命令不可用，已降级到本地 mock 后端",
+          "[tunneldeck] Tauri 命令尚未注册，已降级到本地 mock 后端",
           error,
         );
         active = fallback;
@@ -90,6 +110,9 @@ function withMockFallback(
     loginCloudflare: () => run((backend) => backend.loginCloudflare()),
     saveSettings: (settings) =>
       run((backend) => backend.saveSettings(settings)),
+    scanLegacyConfigs: () => run((backend) => backend.scanLegacyConfigs()),
+    importLegacyConfigs: (paths, options) =>
+      run((backend) => backend.importLegacyConfigs(paths, options)),
   };
 }
 

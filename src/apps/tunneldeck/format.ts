@@ -62,10 +62,12 @@ function yamlScalar(value: string): string {
 /**
  * 生成 cloudflared 的 YAML 配置预览。
  *
- * 与源应用一致：隧道标识优先用 UUID，凭据路径可选，最后追加 catch-all 的
- * `http_status:404`。这里只用于详情页展示/复制，真正写盘由 Rust 侧负责。
+ * 与源应用一致：隧道标识优先用 UUID，凭据路径可选，最后追加 catch-all
+ * （默认 `http_status:404`，导入的配置保留原 service）。这里只用于详情页
+ * 展示/复制，真正写盘由 Rust 侧负责。
  */
 export function renderTunnelYaml(tunnel: TunnelInfo): string {
+  const catchAll = tunnel.catchAll?.trim() || "http_status:404";
   const lines: string[] = [];
   lines.push(`# ${tunnel.name}`);
   if (tunnel.uuid) lines.push(`tunnel: ${tunnel.uuid}`);
@@ -73,16 +75,12 @@ export function renderTunnelYaml(tunnel: TunnelInfo): string {
     lines.push(`credentials-file: ${yamlScalar(tunnel.credentialsFile)}`);
   }
   lines.push("ingress:");
-  if (tunnel.routes.length === 0) {
-    lines.push("  - service: http_status:404");
-  } else {
-    for (const route of tunnel.routes) {
-      lines.push(`  - hostname: ${yamlScalar(route.hostname || "catch-all")}`);
-      if (route.path) lines.push(`    path: ${yamlScalar(route.path)}`);
-      lines.push(`    service: ${yamlScalar(route.service)}`);
-    }
-    lines.push("  - service: http_status:404");
+  for (const route of tunnel.routes) {
+    lines.push(`  - hostname: ${yamlScalar(route.hostname || "catch-all")}`);
+    if (route.path) lines.push(`    path: ${yamlScalar(route.path)}`);
+    lines.push(`    service: ${yamlScalar(route.service)}`);
   }
+  lines.push(`  - service: ${yamlScalar(catchAll)}`);
   return `${lines.join("\n")}\n`;
 }
 

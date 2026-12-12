@@ -25,6 +25,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
+import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -45,6 +46,8 @@ import {
   useLibrary,
 } from "@/apps/assetvault/library-store";
 import { bridgeAvailable, pickDirectory, pickFiles } from "@/apps/assetvault/tauri-bridge";
+import { formatBytes } from "@/apps/assetvault/format";
+import { useHostDrop } from "@/apps/assetvault/use-host-drop";
 import {
   ASSET_ROLE_LABEL,
   IMPORT_MODE_HINT,
@@ -121,7 +124,17 @@ export function AssetVaultImportPage() {
   );
 
   const ready = library.status === "ready";
+  const scan = library.scan;
   const projectOptions = library.projects.filter((item) => !item.isDeleted);
+
+  useHostDrop({
+    onPaths: (paths) => {
+      if (paths.length === 0) return;
+      addPaths(paths);
+      notify({ title: `已加入 ${paths.length} 个路径` });
+    },
+    onActiveChange: setDropActive,
+  });
 
   function addPaths(paths: readonly string[]) {
     const cleaned = paths
@@ -135,6 +148,24 @@ export function AssetVaultImportPage() {
     });
     setLastResult(null);
   }
+
+  // 浏览页收到宿主拖放后跳到本页：把暂存的路径接过来。
+  React.useEffect(() => {
+    if (!ready) return;
+    const raw = window.sessionStorage.getItem("assetvault:pending-paths");
+    if (!raw) return;
+    window.sessionStorage.removeItem("assetvault:pending-paths");
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+        const paths = parsed as string[];
+        addPaths(paths);
+        notify({ title: `已加入拖入的 ${paths.length} 个路径` });
+      }
+    } catch {
+      // 脏数据直接丢弃，不阻塞页面。
+    }
+  }, [ready]);
 
   function addFromDraft() {
     const parts = pathDraft
@@ -188,10 +219,12 @@ export function AssetVaultImportPage() {
       .map((file) => (file as File & { path?: string }).path)
       .filter((path): path is string => Boolean(path));
     if (withPath.length === 0) {
+      // 桌面宿主（dragDropEnabled: true）不派发 HTML5 drop，路径走 useHostDrop。
+      if (bridgeAvailable()) return;
       notify({
         title: "拖放没有携带绝对路径",
         description:
-          "HTML5 拖放只给文件名。桌面宿主接好拖放事件后会把路径交给导入页；当前请用「选择文件」或手动粘贴路径。",
+          "浏览器预览只能拿到文件名；桌面宿主里拖放会直接拿到绝对路径。当前请用「选择文件」或手动粘贴路径。",
       });
       return;
     }
@@ -199,13 +232,13 @@ export function AssetVaultImportPage() {
     notify({ title: `已加入 ${withPath.length} 个文件` });
   }
 
-  function runImport() {
+  async function runImport() {
     if (!ready) return;
     if (importable.length === 0) {
       notify({ destructive: true, title: "没有可导入的文件" });
       return;
     }
-    const result = assetVaultStore.importPaths(
+    const result = await assetVaultStore.importPaths(
       {
         paths: [...importable],
         projectId: projectId === NONE_VALUE ? null : projectId,
@@ -446,11 +479,50 @@ export function AssetVaultImportPage() {
             />
           ) : null}
 
+          {scan.running ? (
+            <div
+              className="flex flex-col gap-2 rounded-xl border border-border bg-card/40 p-3"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <ScanLine className="size-3.5 animate-pulse text-primary" />
+                  {scan.found > 0 ? "正在导入…" : "正在展开目录…"}
+                </span>
+                <span className="num text-muted-foreground">
+                  {scan.scanned} / {scan.found}
+                </span>
+              </div>
+              <Progress
+                value={scan.found > 0 ? scan.scanned : 0}
+                max={Math.max(scan.found, 1)}
+                indeterminate={scan.found === 0}
+              />
+              <p
+                className="truncate text-[11px] text-muted-foreground"
+                title={scan.currentPath ?? undefined}
+              >
+                已导入 {scan.imported} 项 · {scan.currentPath ?? "收尾中…"}
+              </p>
+            </div>
+          ) : null}
+
           {lastResult ? (
             <Alert
               variant={lastResult.failed > 0 ? "warning" : "success"}
               title={`上次导入：成功 ${lastResult.imported} 项`}
-              description={`跳过 ${lastResult.skipped}（已登记）· 忽略 ${lastResult.ignored} · 失败 ${lastResult.failed}`}
+              description={[
+                `跳过 ${lastResult.skipped}（已登记）`,
+                `忽略 ${lastResult.ignored}`,
+                `失败 ${lastResult.failed}`,
+                lastResult.copied ? `复制 ${lastResult.copied}` : null,
+                lastResult.thumbnails ? `缩略图 ${lastResult.thumbnails}` : null,
+                lastResult.totalBytes ? formatBytes(lastResult.totalBytes) : null,
+                lastResult.tookMs ? `${lastResult.tookMs} ms` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             />
           ) : null}
         </div>
@@ -597,7 +669,7 @@ export function AssetVaultImportPage() {
             <Button
               className="h-8 gap-1.5 px-3 text-xs"
               disabled={!ready || importable.length === 0}
-              onClick={runImport}
+              onClick={() => void runImport()}
             >
               <HardDriveDownload className="size-3.5" />
               执行导入

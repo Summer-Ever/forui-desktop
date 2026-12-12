@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   CircleAlert,
   CircleCheck,
+  Download,
   Info,
   Pencil,
   Play,
@@ -40,6 +41,7 @@ import {
   saveEditingTunnelId,
   saveLogTunnelId,
 } from "@/apps/tunneldeck/persistence";
+import { ImportConfigDialog } from "@/apps/tunneldeck/import-dialog";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
   RUN_STATE_LABEL,
@@ -125,6 +127,7 @@ export default function TunnelDeckTunnelsPage() {
     removeRemote: boolean;
   } | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
 
   const tunnels = deck.tunnels;
 
@@ -188,6 +191,12 @@ export default function TunnelDeckTunnelsPage() {
     rows.length > 0 && rows.every((tunnel) => selected.has(tunnel.id));
   const someSelected =
     !allSelected && rows.some((tunnel) => selected.has(tunnel.id));
+  // 引用模式导入的隧道 managed=false，但删除只移除本地记录：按「可移除」处理。
+  const removable = (tunnel: TunnelInfo): boolean =>
+    tunnel.managed || Boolean(tunnel.importedFrom);
+  const confirmHasManaged = confirm
+    ? confirm.ids.some((id) => tunnels.some((tunnel) => tunnel.id === id && tunnel.managed))
+    : false;
 
   function toggleRow(key: string): void {
     setSelected((previous) => {
@@ -310,7 +319,7 @@ export default function TunnelDeckTunnelsPage() {
             </span>
             {tunnel.managed ? null : (
               <Badge variant="outline" className="text-2xs text-muted-foreground">
-                默认配置
+                {tunnel.importedFrom ? "引用配置" : "默认配置"}
               </Badge>
             )}
           </div>
@@ -389,6 +398,8 @@ export default function TunnelDeckTunnelsPage() {
           deck.busyIds.includes(tunnel.id) ||
           tunnel.state === "starting" ||
           tunnel.state === "stopping";
+        const missingCredentials = tunnel.credentialsExists === false;
+        const startBlocked = missingCredentials && !isActive(tunnel.state);
         return (
           <div className="flex items-center justify-end gap-1">
             <Button
@@ -396,9 +407,15 @@ export default function TunnelDeckTunnelsPage() {
               variant="ghost"
               size="icon"
               className="size-8"
-              disabled={busy}
+              disabled={busy || startBlocked}
               aria-label={isActive(tunnel.state) ? "停止隧道" : "启动隧道"}
-              title={isActive(tunnel.state) ? "停止隧道" : "启动隧道"}
+              title={
+                isActive(tunnel.state)
+                  ? "停止隧道"
+                  : startBlocked
+                    ? "凭据文件不存在，无法启动（详情页可查看路径）"
+                    : "启动隧道"
+              }
               onClick={() => {
                 void run(
                   tunnelDeckActions.toggle(tunnel.id),
@@ -453,9 +470,15 @@ export default function TunnelDeckTunnelsPage() {
               variant="ghost"
               size="icon"
               className="size-8 text-destructive hover:text-destructive"
-              disabled={!tunnel.managed}
+              disabled={!removable(tunnel)}
               aria-label="删除隧道"
-              title={tunnel.managed ? "删除" : "只读配置不可删除"}
+              title={
+                tunnel.managed
+                  ? "删除"
+                  : tunnel.importedFrom
+                    ? "移除本地记录（原 YAML 不变）"
+                    : "只读配置不可删除"
+              }
               onClick={() => requestDelete([tunnel.id])}
             >
               <Trash2 aria-hidden="true" />
@@ -487,6 +510,14 @@ export default function TunnelDeckTunnelsPage() {
             >
               <RefreshCw aria-hidden="true" />
               刷新
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setImportOpen(true)}
+            >
+              <Download aria-hidden="true" />
+              导入配置
             </Button>
             <Button type="button" onClick={goCreate}>
               <Plus aria-hidden="true" />
@@ -579,14 +610,24 @@ export default function TunnelDeckTunnelsPage() {
           title="后端同步失败"
           description={deck.error}
           action={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void tunnelDeckActions.refresh()}
-            >
-              重试
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void tunnelDeckActions.refresh()}
+              >
+                重试
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => tunnelDeckActions.dismissError()}
+              >
+                忽略
+              </Button>
+            </div>
           }
         />
       ) : null}
@@ -599,22 +640,31 @@ export default function TunnelDeckTunnelsPage() {
                 确认删除 {confirm.ids.length} 个隧道？
               </span>
               <span className="text-xs text-muted-foreground">
-                本地 YAML 与日志会从 TunnelDeck 数据目录移除；正在运行的隧道会先停止。
+                {confirmHasManaged
+                  ? "本地 YAML 与日志会从 TunnelDeck 数据目录移除；正在运行的隧道会先停止。"
+                  : "这些隧道以「引用」模式导入：只移除列表里的记录，原 YAML 与凭据不受影响。"}
               </span>
             </div>
-            <label className="flex items-center gap-2 text-sm text-foreground">
-              <Checkbox
-                checked={confirm.removeRemote}
-                onCheckedChange={(checked) =>
-                  setConfirm((previous) =>
-                    previous
-                      ? { ...previous, removeRemote: checked === true }
-                      : previous,
-                  )
-                }
-              />
-              同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
-            </label>
+            {confirmHasManaged ? (
+              <label className="flex items-center gap-2 text-sm text-foreground">
+                <Checkbox
+                  checked={confirm.removeRemote}
+                  onCheckedChange={(checked) =>
+                    setConfirm((previous) =>
+                      previous
+                        ? { ...previous, removeRemote: checked === true }
+                        : previous,
+                    )
+                  }
+                />
+                同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
+              </label>
+            ) : null}
+            {confirm.removeRemote ? (
+              <span className="text-xs text-destructive">
+                该能力尚未实现：勾选后本次删除会被拒绝，请取消勾选仅删除本地配置。
+              </span>
+            ) : null}
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
@@ -693,8 +743,7 @@ export default function TunnelDeckTunnelsPage() {
               requestDelete(
                 tunnels
                   .filter(
-                    (tunnel) =>
-                      tunnel.managed && selected.has(tunnel.id),
+                    (tunnel) => removable(tunnel) && selected.has(tunnel.id),
                   )
                   .map((tunnel) => tunnel.id),
               )
@@ -722,15 +771,30 @@ export default function TunnelDeckTunnelsPage() {
           emptyTitle={tunnels.length === 0 ? "还没有隧道" : "没有匹配的隧道"}
           emptyDescription={
             tunnels.length === 0
-              ? "新建一个隧道，或在 ~/.cloudflared/config.yml 中维护默认配置。"
+              ? "可以导入 ~/.cloudflared 中已有的配置，或新建一个托管隧道。"
               : "调整搜索关键词或状态筛选后重试。"
           }
           emptyAction={
             tunnels.length === 0 ? (
-              <Button type="button" size="sm" onClick={goCreate}>
-                <Plus aria-hidden="true" />
-                新建隧道
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Download aria-hidden="true" />
+                  导入配置
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={goCreate}
+                >
+                  <Plus aria-hidden="true" />
+                  新建隧道
+                </Button>
+              </div>
             ) : null
           }
           caption="Cloudflare Tunnel 列表"
@@ -743,6 +807,11 @@ export default function TunnelDeckTunnelsPage() {
           停止隧道会中断所有已发布的 hostname；删除前请确认没有其他机器在复用凭据。
         </div>
       ) : null}
+
+      <ImportConfigDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+      />
     </div>
   );
 }

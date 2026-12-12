@@ -75,6 +75,20 @@ pub struct TunnelInfo {
     pub state: TunnelRunState,
     pub created_at: String,
     pub log_path: String,
+    /// 兜底 ingress 的 service（未匹配任何 hostname 的请求）；缺省为 `http_status:404`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_all: Option<String>,
+    /// 从旧版 `config*.yml` 导入时的源文件路径；手工创建的隧道为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<String>,
+    /// 导入时的 `size:mtime` 指纹，用于幂等判定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_fingerprint: Option<String>,
+    /// 凭据 JSON 是否真的在磁盘上；由 `td_snapshot` 每次探测。
+    #[serde(default)]
+    pub credentials_exists: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -86,6 +100,85 @@ pub struct TunnelDraft {
     pub auto_dns: bool,
     #[serde(default)]
     pub auto_start: bool,
+    /// 用户填写的 Cloudflare 隧道 UUID；留空则本地生成（仅适用于新隧道）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    /// 用户填写的凭据 JSON 路径；留空则用 `%USERPROFILE%\.cloudflared\<uuid>.json`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_file: Option<String>,
+    /// 兜底 ingress service；留空表示 `http_status:404`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_all: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// 旧配置导入
+// ---------------------------------------------------------------------------
+
+/// 旧配置的来源分类：主配置 / 同目录备份 / 其它。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LegacyConfigKind {
+    #[default]
+    Main,
+    Backup,
+    Other,
+}
+
+/// 导入模式：复制到 TunnelDeck（可编辑）或以原文件引用（只读启动）。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportMode {
+    #[default]
+    Copy,
+    Reference,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSelection {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOptions {
+    #[serde(default)]
+    pub mode: ImportMode,
+}
+
+/// 扫描结果：一个候选配置文件及其解析摘要。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCandidate {
+    pub path: String,
+    pub kind: LegacyConfigKind,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub tunnel: Option<String>,
+    pub credentials_file: Option<String>,
+    pub credentials_exists: bool,
+    pub routes: Vec<TunnelRoute>,
+    pub catch_all: Option<String>,
+    pub warnings: Vec<String>,
+    pub already_imported: bool,
+    pub parse_error: Option<String>,
+    pub default_selected: bool,
+}
+
+/// 导入结果：计数 + 受影响隧道 + 提示。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub created: u32,
+    pub updated: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    pub tunnels: Vec<TunnelInfo>,
+    pub warnings: Vec<String>,
+    pub backup_path: Option<String>,
+    pub cloudflared_path: Option<String>,
+    pub credentials_missing: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

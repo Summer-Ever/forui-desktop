@@ -346,25 +346,49 @@ fn yaml_scalar(value: &str) -> String {
     }
 }
 
-/// 写 cloudflared 的 ingress YAML（managed 隧道在 create/update 时调用）。
-pub fn write_config(paths: &DeckPaths, tunnel: &TunnelInfo) -> Result<(), String> {
-    paths.ensure_dirs()?;
-    let config = expand_env(&tunnel.config_path);
-    let config_path = PathBuf::from(&config);
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("创建配置目录失败 {}: {err}", parent.display()))?;
+const CONFIG_HEADER: &str = "# 由 Forui TunnelDeck 管理；手动修改会在下次保存时被覆盖。\n";
+
+/// 兜底 service 的 YAML 写法：`http_status:*` 与 URL 都保持裸标量（与真实
+/// config.yml 一致），只有出现危险字符时才加引号。
+fn plain_service(value: &str) -> String {
+    let safe = !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '/' | '+' | '-'));
+    if safe {
+        value.to_string()
+    } else {
+        yaml_scalar(value)
     }
+}
+
+/// 兜底 ingress 的 service；空值/缺省统一回落到 `http_status:404`。
+pub fn catch_all_service(tunnel: &TunnelInfo) -> String {
+    tunnel
+        .catch_all
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("http_status:404")
+        .to_string()
+}
+
+/// 渲染 cloudflared 的 ingress YAML（`ingress` 最后一条永远是兜底规则）。
+pub fn render_config(tunnel: &TunnelInfo, header: &str) -> String {
     let mut yaml = String::new();
-    yaml.push_str("# 由 Forui TunnelDeck 管理；手动修改会在下次保存时被覆盖。\n");
+    yaml.push_str(header);
     if !tunnel.uuid.trim().is_empty() {
         yaml.push_str(&format!("tunnel: {}\n", yaml_scalar(tunnel.uuid.trim())));
     }
     if let Some(credentials) = &tunnel.credentials_file {
-        yaml.push_str(&format!(
-            "credentials-file: {}\n",
-            yaml_scalar(&expand_env(credentials))
-        ));
+        let expanded = expand_env(credentials);
+        if !expanded.trim().is_empty() {
+            yaml.push_str(&format!(
+                "credentials-file: {}\n",
+                yaml_scalar(expanded.trim())
+            ));
+        }
     }
     yaml.push_str("ingress:\n");
     for route in &tunnel.routes {
@@ -377,9 +401,47 @@ pub fn write_config(paths: &DeckPaths, tunnel: &TunnelInfo) -> Result<(), String
             yaml.push_str(&format!("    path: {}\n", yaml_scalar(path.trim())));
         }
     }
-    yaml.push_str("  - service: http_status:404\n");
+    yaml.push_str(&format!(
+        "  - service: {}\n",
+        plain_service(&catch_all_service(tunnel))
+    ));
+    yaml
+}
+
+/// 写 cloudflared 的 ingress YAML（managed 隧道在 create/update 时调用）。
+pub fn write_config(paths: &DeckPaths, tunnel: &TunnelInfo) -> Result<(), String> {
+    write_config_with_header(paths, tunnel, CONFIG_HEADER)
+}
+
+/// 带自定义头注释写配置（导入的隧道会在头里标注来源与时间）。
+pub fn write_config_with_header(
+    paths: &DeckPaths,
+    tunnel: &TunnelInfo,
+    header: &str,
+) -> Result<(), String> {
+    paths.ensure_dirs()?;
+    let config = expand_env(&tunnel.config_path);
+    let config_path = PathBuf::from(&config);
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建配置目录失败 {}: {err}", parent.display()))?;
+    }
+    let yaml = render_config(tunnel, header);
     fs::write(&config_path, yaml)
         .map_err(|err| format!("写入配置文件失败 {}: {err}", config_path.display()))
+}
+
+/// 凭据 JSON 是否存在。`None` 表示“交给 cloudflared 自己按 UUID 找”，无法从本机判断。
+pub fn credentials_exist(credentials_file: &Option<String>) -> bool {
+    let Some(value) = credentials_file else {
+        return true;
+    };
+    let expanded = expand_env(value);
+    let trimmed = expanded.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    Path::new(trimmed).is_file()
 }
 
 // ---------------------------------------------------------------------------
@@ -403,8 +465,15 @@ pub fn validate_tunnel_name(value: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-pub fn normalize_routes(routes: &[TunnelRoute]) -> Result<Vec<TunnelRoute>, String> {
+pub fn normalize_routes(
+    routes: &[TunnelRoute],
+    allow_empty: bool,
+) -> Result<Vec<TunnelRoute>, String> {
     if routes.is_empty() {
+        // 只配置兜底规则（catch-all）是合法的 cloudflared ingress。
+        if allow_empty {
+            return Ok(Vec::new());
+        }
         return Err("至少配置一条路由".to_string());
     }
     let mut seen: Vec<String> = Vec::new();
@@ -458,7 +527,12 @@ pub fn normalize_routes(routes: &[TunnelRoute]) -> Result<Vec<TunnelRoute>, Stri
 }
 
 pub fn draft_routes(draft: &TunnelDraft) -> Result<Vec<TunnelRoute>, String> {
-    normalize_routes(&draft.routes)
+    let allow_empty = draft
+        .catch_all
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    normalize_routes(&draft.routes, allow_empty)
 }
 
 #[cfg(test)]
@@ -487,6 +561,11 @@ mod tests {
             state: TunnelRunState::Stopped,
             created_at: "2026-01-01T00:00:00.000Z".into(),
             log_path: "C:\\tmp\\x.log".into(),
+            catch_all: None,
+            imported_from: None,
+            imported_at: None,
+            import_fingerprint: None,
+            credentials_exists: false,
         }
     }
 
@@ -550,7 +629,22 @@ mod tests {
             service: String::new(),
             path: None,
         }];
-        assert_eq!(normalize_routes(&one_empty).unwrap_err(), "至少配置一条路由");
+        assert_eq!(normalize_routes(&one_empty, false).unwrap_err(), "至少配置一条路由");
+
+        // 只有兜底规则的配置是合法的：draft 带了 catch_all 就允许空路由。
+        let catch_all_only = TunnelDraft {
+            name: "demo".into(),
+            routes: Vec::new(),
+            auto_dns: false,
+            auto_start: false,
+            uuid: None,
+            credentials_file: None,
+            catch_all: Some("http_status:404".into()),
+        };
+        assert!(draft_routes(&catch_all_only).unwrap().is_empty());
+        let mut bare = catch_all_only.clone();
+        bare.catch_all = None;
+        assert!(draft_routes(&bare).is_err());
 
         let bad_path = vec![TunnelRoute {
             id: "rt".into(),
@@ -559,7 +653,7 @@ mod tests {
             path: Some("api".into()),
         }];
         assert_eq!(
-            normalize_routes(&bad_path).unwrap_err(),
+            normalize_routes(&bad_path, false).unwrap_err(),
             "路径必须以 / 开头"
         );
 
@@ -577,7 +671,7 @@ mod tests {
                 path: None,
             },
         ];
-        assert!(normalize_routes(&duplicated)
+        assert!(normalize_routes(&duplicated, false)
             .unwrap_err()
             .contains("重复"));
     }
@@ -606,6 +700,43 @@ mod tests {
         assert_eq!(bytes[13], b'-');
         assert_eq!(bytes[14], b'4');
         assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    #[test]
+    fn write_config_uses_custom_catch_all() {
+        let dir = std::env::temp_dir().join(format!("forui-td-catch-{}", std::process::id()));
+        let paths = DeckPaths { root: dir.clone() };
+        let mut tunnel = sample();
+        tunnel.config_path = dir.join("tunnel.yml").to_string_lossy().to_string();
+        tunnel.catch_all = Some("http_status:418".into());
+        write_config(&paths, &tunnel).unwrap();
+        let yaml = fs::read_to_string(&tunnel.config_path).unwrap();
+        assert!(yaml.contains("  - service: http_status:418\n"));
+        assert!(!yaml.contains("http_status:404"));
+
+        // 空路由（仅兜底）也必须能写出合法配置。
+        tunnel.routes.clear();
+        tunnel.catch_all = None;
+        write_config_with_header(&paths, &tunnel, "# imported\n").unwrap();
+        let yaml = fs::read_to_string(&tunnel.config_path).unwrap();
+        assert!(yaml.starts_with("# imported\n"));
+        assert!(yaml.contains("ingress:\n  - service: http_status:404\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn credentials_exist_checks_disk() {
+        let dir = std::env::temp_dir().join(format!("forui-td-cred-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cred.json");
+        fs::write(&file, "{}").unwrap();
+        assert!(credentials_exist(&None));
+        assert!(credentials_exist(&Some(String::new())));
+        assert!(credentials_exist(&Some(file.to_string_lossy().to_string())));
+        assert!(!credentials_exist(&Some(
+            dir.join("missing.json").to_string_lossy().to_string()
+        )));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

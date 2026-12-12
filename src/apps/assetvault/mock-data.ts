@@ -467,6 +467,8 @@ export function createMockLibrary(): MockLibrary {
     thumbnailSize: 512,
     watchFolders: true,
     importMode: "reference",
+    lastView: null,
+    trashOptions: null,
   };
 
   return { projects, assets, thumbnails, settings };

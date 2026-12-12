@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 use super::detect;
+use super::import;
 use super::logs;
 use super::process;
 use super::store::{self, ensure_loaded, DeckState};
 use super::types::{
-    CloudflaredStatus, DeleteTunnelOptions, RuntimeLogLine, TunnelDeckSettings, TunnelDraft,
-    TunnelInfo, TunnelRunState, TunnelSnapshot,
+    CloudflaredStatus, DeleteTunnelOptions, ImportCandidate, ImportOptions, ImportReport,
+    ImportSelection, RuntimeLogLine, TunnelDeckSettings, TunnelDraft, TunnelInfo, TunnelRunState,
+    TunnelSnapshot,
 };
 
 const READONLY_ERR: &str = "默认配置为只读，请在 cloudflared 目录中维护";
@@ -61,12 +63,20 @@ fn snapshot_impl(app: &AppHandle, state: &mut DeckState) -> Result<TunnelSnapsho
     ensure_loaded(state)?;
     reconcile(state);
     refresh_remote_connections(state);
+    refresh_credentials(state);
     let settings = store::clamp_settings(state.settings.clone());
     Ok(TunnelSnapshot {
         cloudflared: detect::cached_status(app, state),
         tunnels: state.tunnels.clone(),
         settings,
     })
+}
+
+/// 每次快照顺手刷新凭据存在性（不落盘，避免 2s 一次的写文件）。
+fn refresh_credentials(state: &mut DeckState) {
+    for tunnel in &mut state.tunnels {
+        tunnel.credentials_exists = store::credentials_exist(&tunnel.credentials_file);
+    }
 }
 
 /// 把已退出的 cloudflared 标回 stopped（进程句柄来自本进程的 spawn）。
@@ -287,6 +297,29 @@ pub async fn td_save_settings(settings: TunnelDeckSettings) -> Result<TunnelDeck
     .await
 }
 
+#[tauri::command]
+pub async fn td_scan_legacy_configs() -> Result<Vec<ImportCandidate>, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        Ok(import::scan(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_import_legacy_configs(
+    app: AppHandle,
+    selections: Vec<ImportSelection>,
+    options: ImportOptions,
+) -> Result<ImportReport, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        import::import(&app, &mut state, &selections, &options)
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // 内部实现
 // ---------------------------------------------------------------------------
@@ -295,15 +328,23 @@ fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<Tunnel
     ensure_loaded(state)?;
     reconcile(state);
     let index = store::find_tunnel(&state.tunnels, id)?;
-    if !state.tunnels[index].managed {
-        return Err(READONLY_ERR.to_string());
-    }
     // 与 mock 语义一致：已在运行/启动中时幂等返回，不报错。
     if matches!(
         state.tunnels[index].state,
         TunnelRunState::Running | TunnelRunState::Starting
     ) {
         return Ok(state.tunnels[index].clone());
+    }
+    // 只读（引用导入）的隧道允许启动，但凭据缺失时直接给可操作的错误，而不是让
+    // cloudflared 起一个连不上的空进程。
+    if !store::credentials_exist(&state.tunnels[index].credentials_file) {
+        let path = state.tunnels[index]
+            .credentials_file
+            .clone()
+            .unwrap_or_default();
+        return Err(format!(
+            "凭据文件不存在：{path}。请在「编辑隧道」中改为正确的 credentials JSON 路径，或重新导入配置"
+        ));
     }
     let status = detect::cached_status(app, state);
     let Some(exe) = status
@@ -314,8 +355,15 @@ fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<Tunnel
     else {
         return Err("未找到可用的 cloudflared，请先在设置中指定路径".to_string());
     };
+    let managed = state.tunnels[index].managed;
     let mut config = PathBuf::from(store::expand_env(&state.tunnels[index].config_path));
     if !config.is_file() {
+        if !managed {
+            return Err(format!(
+                "配置文件不存在：{}。引用模式不会改写原文件，请检查路径或改用「复制到 TunnelDeck」模式重新导入",
+                config.display()
+            ));
+        }
         // managed 隧道首次启动前生成默认 ingress 配置（config_path 由 tunnel 自身决定）。
         store::write_config(&state.paths, &state.tunnels[index])?;
         config = PathBuf::from(store::expand_env(&state.tunnels[index].config_path));
@@ -355,9 +403,6 @@ fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<Tunnel
 fn stop_impl(state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
     ensure_loaded(state)?;
     let index = store::find_tunnel(&state.tunnels, id)?;
-    if !state.tunnels[index].managed {
-        return Err(READONLY_ERR.to_string());
-    }
     let pid = state.tunnels[index]
         .pid
         .or_else(|| state.processes.get(id).map(|proc| proc.pid));
@@ -406,7 +451,16 @@ fn create_impl(state: &mut DeckState, draft: TunnelDraft) -> Result<TunnelInfo, 
         return Err(format!("隧道名「{name}」已存在"));
     }
     let id = store::new_id("td");
-    let uuid = store::new_uuid();
+    // 导入/手动填写的隧道沿用 Cloudflare 侧 UUID；留空时本地生成。
+    let uuid = normalize_tunnel_uuid(draft.uuid.as_deref())?.unwrap_or_else(store::new_uuid);
+    let credentials_file = draft
+        .credentials_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(store::expand_env)
+        .or_else(|| Some(format!("%USERPROFILE%\\.cloudflared\\{uuid}.json")));
+    let catch_all = normalize_catch_all(draft.catch_all.as_deref())?;
     let config_path = state
         .paths
         .tunnels_dir()
@@ -424,7 +478,8 @@ fn create_impl(state: &mut DeckState, draft: TunnelDraft) -> Result<TunnelInfo, 
         uuid: uuid.clone(),
         managed: true,
         config_path: config_path.clone(),
-        credentials_file: Some(format!("%APPDATA%\\cloudflared\\{uuid}.json")),
+        credentials_exists: store::credentials_exist(&credentials_file),
+        credentials_file,
         routes,
         auto_start: draft.auto_start,
         started_at: None,
@@ -434,6 +489,10 @@ fn create_impl(state: &mut DeckState, draft: TunnelDraft) -> Result<TunnelInfo, 
         state: TunnelRunState::Stopped,
         created_at: store::iso_now(),
         log_path: log_path.clone(),
+        catch_all,
+        imported_from: None,
+        imported_at: None,
+        import_fingerprint: None,
     };
     // 先落 YAML，前端「开始」按钮才能拿到可用的 --config。
     store::write_config(&state.paths, &tunnel)?;
@@ -475,6 +534,8 @@ fn update_impl(
     tunnel.name = name;
     tunnel.routes = routes;
     tunnel.auto_start = draft.auto_start;
+    tunnel.catch_all = normalize_catch_all(draft.catch_all.as_deref())?;
+    tunnel.credentials_exists = store::credentials_exist(&tunnel.credentials_file);
     tunnel.state = TunnelRunState::Stopped;
     tunnel.pid = None;
     tunnel.started_at = None;
@@ -493,19 +554,90 @@ fn update_impl(
 fn delete_impl(
     state: &mut DeckState,
     id: &str,
-    _options: DeleteTunnelOptions,
+    options: DeleteTunnelOptions,
 ) -> Result<(), String> {
     ensure_loaded(state)?;
     reconcile(state);
     let index = store::find_tunnel(&state.tunnels, id)?;
-    if !state.tunnels[index].managed {
+    let tunnel = state.tunnels[index].clone();
+    // 引用模式导入的隧道 managed=false，但本地只是元数据：允许从列表移除，且不碰原文件。
+    let reference_import = !tunnel.managed && tunnel.imported_from.is_some();
+    if !tunnel.managed && !reference_import {
         return Err("默认配置为只读，不能删除".to_string());
     }
-    if let Some(pid) = state.tunnels[index].pid {
+    if options.remove_remote {
+        // 需要 cert.pem + cloudflared tunnel delete / 网络登录；先明确拒绝，避免"删了本地却没删远端"。
+        return Err(
+            "尚未实现「同时删除 Cloudflare 侧隧道」（需要 cert.pem 与 cloudflared tunnel delete），本次未做任何修改"
+                .to_string(),
+        );
+    }
+    if let Some(pid) = tunnel.pid {
         let _ = process::terminate(pid);
     }
     state.processes.remove(id);
+    if reference_import {
+        state.tunnels.remove(index);
+        store::save_tunnels(state)?;
+        return Ok(());
+    }
+    let mut failures: Vec<String> = Vec::new();
+    for (label, raw) in [("配置", &tunnel.config_path), ("日志", &tunnel.log_path)] {
+        let path = PathBuf::from(store::expand_env(raw));
+        if !path.exists() {
+            continue;
+        }
+        if let Err(err) = fs::remove_file(&path) {
+            failures.push(format!("{label} {}：{err}", path.display()));
+        }
+    }
+    if !failures.is_empty() {
+        // 进程已终止：先把内存状态归位并落盘，让用户能修复占用后重试删除。
+        let tunnel = &mut state.tunnels[index];
+        tunnel.state = TunnelRunState::Stopped;
+        tunnel.pid = None;
+        tunnel.started_at = None;
+        tunnel.remote_connections = 0;
+        let _ = store::save_tunnels(state);
+        return Err(format!(
+            "已停止隧道，但删除本地文件失败：{}（隧道仍保留在列表中）",
+            failures.join("；")
+        ));
+    }
     state.tunnels.remove(index);
     store::save_tunnels(state)?;
     Ok(())
+}
+
+/// 兜底服务地址：空值表示回到 `http_status:404`。
+fn normalize_catch_all(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().any(char::is_whitespace) {
+        return Err("兜底服务地址不能包含空格".to_string());
+    }
+    if !text.contains(':') {
+        return Err("兜底服务地址必须形如 http_status:404 或 http://localhost:8080".to_string());
+    }
+    Ok(Some(text.to_string()))
+}
+
+/// Cloudflare 隧道 UUID：36 位、4 个连字符、十六进制。
+fn normalize_tunnel_uuid(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let compact: Vec<char> = text.chars().filter(|ch| *ch != '-').collect();
+    if text.chars().count() != 36
+        || text.chars().filter(|ch| *ch == '-').count() != 4
+        || compact.len() != 32
+        || !compact.iter().all(|ch| ch.is_ascii_hexdigit())
+    {
+        return Err(
+            "隧道 UUID 格式不正确，应为 36 位 UUID（例如 6f1c2a9e-3b47-4d1a-9c62-8b0e5a7d4f21）"
+                .to_string(),
+        );
+    }
+    Ok(Some(text.to_ascii_lowercase()))
 }

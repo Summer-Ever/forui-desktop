@@ -15,6 +15,8 @@
  *   td_set_cloudflared_path { path }   // path: string | null
  *   td_login_cloudflare
  *   td_save_settings       { settings }
+ *   td_scan_legacy_configs
+ *   td_import_legacy_configs { selections, options }
  *
  * Tauri 2 会把 camelCase 的 JS 参数映射到 snake_case 的 Rust 参数。
  */
@@ -23,6 +25,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type { TunnelDeckBackend, DeleteTunnelOptions } from "./backend";
 import type {
   CloudflaredStatus,
+  ImportCandidate,
+  ImportMode,
+  ImportReport,
   RuntimeLogLine,
   TunnelDeckSettings,
   TunnelDraft,
@@ -33,8 +38,8 @@ import type {
 export function createTauriBackend(): TunnelDeckBackend {
   return {
     snapshot: () => invoke<TunnelSnapshot>("td_snapshot"),
-    startTunnel: (id) => invoke<void>("td_start_tunnel", { id }),
-    stopTunnel: (id) => invoke<void>("td_stop_tunnel", { id }),
+    startTunnel: (id) => invoke<TunnelInfo>("td_start_tunnel", { id }),
+    stopTunnel: (id) => invoke<TunnelInfo>("td_stop_tunnel", { id }),
     createTunnel: (draft: TunnelDraft) =>
       invoke<TunnelInfo>("td_create_tunnel", { draft }),
     updateTunnel: (id: string, draft: TunnelDraft) =>
@@ -54,5 +59,12 @@ export function createTauriBackend(): TunnelDeckBackend {
       invoke<CloudflaredStatus>("td_login_cloudflare"),
     saveSettings: (settings: TunnelDeckSettings) =>
       invoke<void>("td_save_settings", { settings }),
+    scanLegacyConfigs: () =>
+      invoke<ImportCandidate[]>("td_scan_legacy_configs"),
+    importLegacyConfigs: (paths: readonly string[], options: { mode: ImportMode }) =>
+      invoke<ImportReport>("td_import_legacy_configs", {
+        selections: paths.map((path) => ({ path })),
+        options,
+      }),
   };
 }

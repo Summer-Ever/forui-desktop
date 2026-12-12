@@ -49,11 +49,14 @@ import {
   type TunnelRoute,
 } from "@/apps/tunneldeck/types";
 import {
+  validateCatchAll,
+  validateCredentialsFile,
   validateHostname,
   validateRoutePath,
   validateRoutes,
   validateService,
   validateTunnelName,
+  validateTunnelUuid,
 } from "@/apps/tunneldeck/validation";
 
 const STEPS = [
@@ -122,6 +125,13 @@ export default function TunnelDeckWizardPage() {
     editingTunnel?.autoStart ?? true,
   );
   const [autoDns, setAutoDns] = React.useState(true);
+  const [uuid, setUuid] = React.useState(editingTunnel?.uuid ?? "");
+  const [credentialsFile, setCredentialsFile] = React.useState(
+    editingTunnel?.credentialsFile ?? "",
+  );
+  const [catchAll, setCatchAll] = React.useState(
+    editingTunnel?.catchAll ?? "",
+  );
   const [touched, setTouched] = React.useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
@@ -137,11 +147,19 @@ export default function TunnelDeckWizardPage() {
     setName(editingTunnel.name);
     setRoutes(editingTunnel.routes.map((item) => ({ ...item })));
     setAutoStart(editingTunnel.autoStart);
+    setUuid(editingTunnel.uuid ?? "");
+    setCredentialsFile(editingTunnel.credentialsFile ?? "");
+    setCatchAll(editingTunnel.catchAll ?? "");
   }, [editingTunnel]);
 
   const editing = editingTunnel !== null;
   const nameError = validateTunnelName(name);
-  const routesError = validateRoutes(routes);
+  const uuidError = validateTunnelUuid(uuid);
+  const credentialsError = validateCredentialsFile(credentialsFile);
+  const catchAllError = validateCatchAll(catchAll);
+  const routesError = validateRoutes(routes, {
+    allowEmpty: Boolean(catchAll.trim()),
+  });
   const dnsAvailable =
     deck.cloudflared.certExists &&
     deck.cloudflared.loginState === "logged-in";
@@ -170,8 +188,8 @@ export default function TunnelDeckWizardPage() {
 
   function goNext(): void {
     setShowAll(true);
-    if (step === 0 && nameError) return;
-    if (step === 1 && routesError) return;
+    if (step === 0 && (nameError || uuidError || credentialsError)) return;
+    if (step === 1 && (routesError || catchAllError)) return;
     setStep((current) => Math.min(STEPS.length - 1, current + 1));
   }
 
@@ -194,7 +212,11 @@ export default function TunnelDeckWizardPage() {
       setStep(0);
       return;
     }
-    if (routesError) {
+    if (uuidError || credentialsError) {
+      setStep(0);
+      return;
+    }
+    if (routesError || catchAllError) {
       setStep(1);
       return;
     }
@@ -207,6 +229,7 @@ export default function TunnelDeckWizardPage() {
           routes: normalized,
           autoDns: false,
           autoStart,
+          catchAll: catchAll.trim() || undefined,
         });
         saveActiveTunnelId(updated.id);
         saveEditingTunnelId(null);
@@ -218,6 +241,9 @@ export default function TunnelDeckWizardPage() {
           routes: normalized,
           autoDns: autoDns && dnsAvailable,
           autoStart,
+          uuid: uuid.trim() || undefined,
+          credentialsFile: credentialsFile.trim() || undefined,
+          catchAll: catchAll.trim() || undefined,
         });
         saveActiveTunnelId(created.id);
         saveEditingTunnelId(null);
@@ -259,12 +285,14 @@ export default function TunnelDeckWizardPage() {
   const draftPreview: TunnelInfo = {
     id: editingTunnel?.id ?? "draft",
     name: name.trim() || "未命名隧道",
-    uuid: editingTunnel?.uuid ?? "",
+    uuid: uuid.trim() || editingTunnel?.uuid || "",
     managed: true,
     configPath:
       editingTunnel?.configPath ??
       `%APPDATA%\\TunnelDeck\\configs\\${name.trim() || "tunnel"}.yml`,
-    credentialsFile: editingTunnel?.credentialsFile ?? null,
+    credentialsFile:
+      credentialsFile.trim() || editingTunnel?.credentialsFile || null,
+    catchAll: catchAll.trim() || null,
     routes: previewRoutes,
     autoStart,
     startedAt: null,
@@ -340,11 +368,47 @@ export default function TunnelDeckWizardPage() {
                 description={`将改写 ${editingTunnel.configPath}；正在运行的隧道会自动重启以加载新规则。`}
               />
             ) : (
-              <Alert
-                variant="info"
-                title="本地优先"
-                description="YAML、凭据与日志保存在 %APPDATA%\\TunnelDeck；删除隧道会清理这些文件。"
-              />
+              <>
+                <div className="grid max-w-2xl gap-4 md:grid-cols-2">
+                  <Field
+                    label="隧道 UUID"
+                    hint="留空则本地生成；已有隧道请粘贴 Cloudflare 侧 uuid"
+                    error={fieldError("uuid", () => uuidError)}
+                  >
+                    <ValidatedInput
+                      value={uuid}
+                      placeholder="0f3f8e7a-2c4d-4f61-9a3b-7d51c2e8b904"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setUuid(event.target.value)}
+                      onBlur={() => markTouched("uuid")}
+                    />
+                  </Field>
+                  <Field
+                    label="凭据文件"
+                    hint={"留空用 %USERPROFILE%\\.cloudflared\\<uuid>.json"}
+                    error={fieldError("credentials", () => credentialsError)}
+                  >
+                    <ValidatedInput
+                      value={credentialsFile}
+                      placeholder={"%USERPROFILE%\\.cloudflared\\<uuid>.json"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        setCredentialsFile(event.target.value)
+                      }
+                      onBlur={() => markTouched("credentials")}
+                    />
+                  </Field>
+                </div>
+                <Alert
+                  variant="info"
+                  title="本地优先"
+                  description={
+                    "YAML、凭据与日志保存在 %APPDATA%\\TunnelDeck；删除隧道会清理托管配置与日志。凭据 JSON 需要你自己用 cloudflared 创建或导出。"
+                  }
+                />
+              </>
             )}
           </CardContent>
         </Card>
@@ -356,8 +420,8 @@ export default function TunnelDeckWizardPage() {
             <div className="flex flex-col gap-1">
               <CardTitle className="text-sm">Ingress 规则</CardTitle>
               <CardDescription className="text-xs">
-                按顺序匹配 hostname；未命中的请求由 catch-all 返回 404。
-                可选路径前缀用于同一域名下的不同服务。
+                按顺序匹配 hostname；未命中的请求由下方的兜底 service
+                处理（默认 404）。可选路径前缀用于同一域名下的不同服务。
               </CardDescription>
             </div>
             <Button
@@ -488,6 +552,21 @@ export default function TunnelDeckWizardPage() {
               );
             })}
 
+            <Field
+              label="兜底 service"
+              hint="未命中任何 hostname 的请求走这里；留空表示 http_status:404"
+              error={showAll ? catchAllError : null}
+              className="max-w-md"
+            >
+              <ValidatedInput
+                value={catchAll}
+                placeholder="http_status:404"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setCatchAll(event.target.value)}
+              />
+            </Field>
+
             {editing ? null : (
               <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm text-foreground">
                 <Checkbox
@@ -614,9 +693,28 @@ export default function TunnelDeckWizardPage() {
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3 py-2">
+                  <dt className="text-muted-foreground">隧道 UUID</dt>
+                  <dd className="max-w-[70%] break-all font-mono text-xs text-foreground">
+                    {draftPreview.uuid || "本地生成"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3 py-2">
                   <dt className="text-muted-foreground">Ingress 规则</dt>
                   <dd className="num text-foreground">
                     {routes.length} 条
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3 py-2">
+                  <dt className="text-muted-foreground">兜底 service</dt>
+                  <dd className="max-w-[70%] break-all font-mono text-xs text-foreground">
+                    {catchAll.trim() || "http_status:404"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3 py-2">
+                  <dt className="text-muted-foreground">凭据文件</dt>
+                  <dd className="max-w-[70%] break-all font-mono text-xs text-foreground">
+                    {draftPreview.credentialsFile ??
+                      `%USERPROFILE%\\.cloudflared\\${draftPreview.uuid || "<uuid>"}.json`}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3 py-2">

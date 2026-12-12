@@ -19,6 +19,9 @@ import {
 } from "./seed";
 import type {
   CloudflaredStatus,
+  ImportCandidate,
+  ImportMode,
+  ImportReport,
   RuntimeLogLevel,
   RuntimeLogLine,
   TunnelDeckSettings,
@@ -200,11 +203,16 @@ export function createMockBackend(): TunnelDeckBackend {
     return tunnel;
   }
 
-  function startTunnel(id: string): Promise<void> {
+  function startTunnel(id: string): Promise<TunnelInfo> {
     advance();
     const tunnel = requireTunnel(id);
+    if (tunnel.credentialsExists === false) {
+      throw new Error(
+        `凭据文件不存在：${tunnel.credentialsFile ?? "(未配置)"}。请把隧道凭据放到该路径后重试。`,
+      );
+    }
     if (tunnel.state === "running" || tunnel.state === "starting") {
-      return Promise.resolve();
+      return Promise.resolve(cloneTunnel(tunnel));
     }
     appendLog(
       tunnel.id,
@@ -217,14 +225,14 @@ export function createMockBackend(): TunnelDeckBackend {
     tunnel.startedAt = null;
     tunnel.pid = null;
     pending.set(tunnel.id, Date.now() + START_DELAY_MS);
-    return Promise.resolve();
+    return Promise.resolve(cloneTunnel(tunnel));
   }
 
-  function stopTunnel(id: string): Promise<void> {
+  function stopTunnel(id: string): Promise<TunnelInfo> {
     advance();
     const tunnel = requireTunnel(id);
     if (tunnel.state === "stopped" || tunnel.state === "stopping") {
-      return Promise.resolve();
+      return Promise.resolve(cloneTunnel(tunnel));
     }
     if (tunnel.state === "starting" || tunnel.state === "error") {
       tunnel.state = "stopped";
@@ -232,18 +240,21 @@ export function createMockBackend(): TunnelDeckBackend {
       tunnel.pid = null;
       tunnel.remoteConnections = 0;
       appendLog(tunnel.id, "info", "INF 已取消本次启动", Date.now());
-      return Promise.resolve();
+      return Promise.resolve(cloneTunnel(tunnel));
     }
     appendLog(tunnel.id, "info", "INF 正在停止隧道（SIGTERM）", Date.now());
     tunnel.state = "stopping";
     pending.set(tunnel.id, Date.now() + STOP_DELAY_MS);
-    return Promise.resolve();
+    return Promise.resolve(cloneTunnel(tunnel));
   }
 
   function createTunnel(draft: TunnelDraft): Promise<TunnelInfo> {
     const nameError = validateTunnelName(draft.name);
     if (nameError) throw new Error(nameError);
-    const routeError = validateRoutes(draft.routes);
+    const catchAll = draft.catchAll?.trim() || null;
+    const routeError = validateRoutes(draft.routes, {
+      allowEmpty: Boolean(catchAll),
+    });
     if (routeError) throw new Error(routeError);
     const name = draft.name.trim();
     if (
@@ -255,14 +266,22 @@ export function createMockBackend(): TunnelDeckBackend {
     }
 
     const createdAt = new Date().toISOString();
-    const uuid = newUuid();
+    const uuid = draft.uuid?.trim() || newUuid();
+    const credentialsFile =
+      draft.credentialsFile?.trim() ||
+      `%USERPROFILE%\\.cloudflared\\${uuid}.json`;
     const tunnel: TunnelInfo = {
       id: newId("td"),
       name,
       uuid,
       managed: true,
       configPath: `${MOCK_DATA_ROOT}\\tunnels\\${name}.yml`,
-      credentialsFile: `%USERPROFILE%\\.cloudflared\\${uuid}.json`,
+      credentialsFile,
+      catchAll,
+      importedFrom: null,
+      importedAt: null,
+      importFingerprint: null,
+      credentialsExists: true,
       routes: draft.routes.map((route) => ({
         ...route,
         id: route.id || newId("rt"),
@@ -296,11 +315,16 @@ export function createMockBackend(): TunnelDeckBackend {
     advance();
     const tunnel = requireTunnel(id);
     if (!tunnel.managed) {
-      throw new Error("默认配置为只读，请在 cloudflared 目录中维护");
+      throw new Error(
+        "该隧道以「引用」模式导入，配置文件归 cloudflared 所有，只能在原文件中修改",
+      );
     }
     const nameError = validateTunnelName(draft.name);
     if (nameError) throw new Error(nameError);
-    const routeError = validateRoutes(draft.routes);
+    const catchAll = draft.catchAll?.trim() || null;
+    const routeError = validateRoutes(draft.routes, {
+      allowEmpty: Boolean(catchAll),
+    });
     if (routeError) throw new Error(routeError);
     const name = draft.name.trim();
     if (
@@ -314,6 +338,7 @@ export function createMockBackend(): TunnelDeckBackend {
 
     tunnel.name = name;
     tunnel.autoStart = draft.autoStart;
+    tunnel.catchAll = catchAll;
     tunnel.routes = draft.routes.map((route) => ({
       ...route,
       id: route.id || newId("rt"),
@@ -338,12 +363,14 @@ export function createMockBackend(): TunnelDeckBackend {
 
   function deleteTunnel(
     id: string,
-    _options: DeleteTunnelOptions,
+    options: DeleteTunnelOptions,
   ): Promise<void> {
     advance();
-    const tunnel = requireTunnel(id);
-    if (!tunnel.managed) {
-      throw new Error("默认配置为只读，不能删除");
+    requireTunnel(id);
+    if (options.removeRemote) {
+      throw new Error(
+        "「同时删除 Cloudflare 侧隧道」尚未实现；请取消该勾选后重试。",
+      );
     }
     tunnels = tunnels.filter((item) => item.id !== id);
     pending.delete(id);
@@ -413,6 +440,171 @@ export function createMockBackend(): TunnelDeckBackend {
     return Promise.resolve();
   }
 
+  /** 浏览器预览用的固定旧配置样本（与 Rust 扫描结果形状一致）。 */
+  const LEGACY_MAIN = "%USERPROFILE%\\.cloudflared\\config.yml";
+  const LEGACY_BACKUP = "%USERPROFILE%\\.cloudflared\\config.yml.bak-20251102";
+  const LEGACY_UUID = "0f3f8e7a-2c4d-4f61-9a3b-7d51c2e8b904";
+
+  function legacyCandidates(): ImportCandidate[] {
+    const mainRoutes: TunnelRoute[] = [
+      { id: "rt-legacy-1", hostname: "app.example.com", service: "http://localhost:3000" },
+      {
+        id: "rt-legacy-2",
+        hostname: "api.example.com",
+        path: "/v1",
+        service: "https://api.internal:8443",
+      },
+    ];
+    const imported = (path: string) =>
+      tunnels.some((tunnel) => tunnel.importedFrom === path);
+    return [
+      {
+        path: LEGACY_MAIN,
+        kind: "main",
+        size: 512,
+        modifiedMs: Date.now() - 3 * 86_400_000,
+        tunnel: LEGACY_UUID,
+        credentialsFile: `%USERPROFILE%\\.cloudflared\\${LEGACY_UUID}.json`,
+        credentialsExists: true,
+        routes: mainRoutes,
+        catchAll: "http_status:404",
+        warnings: ["未知键 originRequest 已忽略（第 21 行）"],
+        alreadyImported: imported(LEGACY_MAIN),
+        parseError: null,
+        defaultSelected: true,
+      },
+      {
+        path: LEGACY_BACKUP,
+        kind: "backup",
+        size: 221,
+        modifiedMs: Date.now() - 26 * 86_400_000,
+        tunnel: null,
+        credentialsFile: null,
+        credentialsExists: true,
+        routes: [
+          {
+            id: "rt-legacy-3",
+            hostname: "old.example.com",
+            service: "http://localhost:8080",
+          },
+        ],
+        catchAll: "http_status:502",
+        warnings: [],
+        alreadyImported: imported(LEGACY_BACKUP),
+        parseError: null,
+        defaultSelected: false,
+      },
+    ];
+  }
+
+  function scanLegacyConfigs(): Promise<ImportCandidate[]> {
+    advance();
+    return Promise.resolve(legacyCandidates());
+  }
+
+  function importLegacyConfigs(
+    paths: readonly string[],
+    options: { mode: ImportMode },
+  ): Promise<ImportReport> {
+    advance();
+    const report: ImportReport = {
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      failed: 0,
+      tunnels: [],
+      warnings: [],
+      backupPath: null,
+      cloudflaredPath: cloudflared.path,
+      credentialsMissing: [],
+    };
+    const candidates = legacyCandidates();
+    for (const path of paths) {
+      const candidate = candidates.find((item) => item.path === path);
+      if (!candidate) {
+        report.failed += 1;
+        report.warnings.push(`${path}：源文件已不存在，已跳过`);
+        continue;
+      }
+      reportsWarnings(candidate.warnings, report.warnings);
+      if (!candidate.credentialsExists) {
+        report.credentialsMissing.push(candidate.credentialsFile ?? path);
+      }
+      const existing = tunnels.find((tunnel) => tunnel.importedFrom === path);
+      const base = tunnelNameFor(path);
+      const name = existing
+        ? existing.name
+        : uniqueSuffix(
+            base,
+            tunnels.map((tunnel) => tunnel.name),
+          );
+      if (existing && options.mode === "copy" && existing.managed) {
+        existing.routes = candidate.routes.map((route) => ({ ...route }));
+        existing.catchAll = candidate.catchAll;
+        existing.credentialsExists = candidate.credentialsExists;
+        report.updated += 1;
+        report.tunnels.push(cloneTunnel(existing));
+        continue;
+      }
+      if (existing) {
+        report.skipped += 1;
+        report.warnings.push(`${path}：已导入且无需更新，跳过`);
+        continue;
+      }
+      const now = new Date().toISOString();
+      const tunnel: TunnelInfo = {
+        id: newId("td"),
+        name,
+        uuid: candidate.tunnel ?? newUuid(),
+        managed: options.mode === "copy",
+        configPath:
+          options.mode === "copy"
+            ? `${MOCK_DATA_ROOT}\\tunnels\\${name}.yml`
+            : path,
+        credentialsFile: candidate.credentialsFile,
+        routes: candidate.routes.map((route) => ({ ...route })),
+        catchAll: candidate.catchAll,
+        importedFrom: path,
+        importedAt: now,
+        importFingerprint: `${candidate.size}:${candidate.modifiedMs}`,
+        credentialsExists: candidate.credentialsExists,
+        autoStart: false,
+        startedAt: null,
+        lastError: null,
+        pid: null,
+        remoteConnections: 0,
+        state: "stopped",
+        createdAt: now,
+        logPath: `${MOCK_DATA_ROOT}\\logs\\${name}.log`,
+      };
+      tunnels = [...tunnels, tunnel];
+      report.created += 1;
+      report.tunnels.push(cloneTunnel(tunnel));
+    }
+    persist();
+    return Promise.resolve(report);
+  }
+
+  function tunnelNameFor(path: string): string {
+    const file = path.split(/[\\/]/).pop() ?? "config.yml";
+    const base = file.replace(/\.(ya?ml)(\..*)?$/i, "");
+    return base === "config" ? "默认配置" : base || "导入配置";
+  }
+
+  function uniqueSuffix(base: string, taken: readonly string[]): string {
+    const used = new Set(taken.map((name) => name.toLowerCase()));
+    if (!used.has(base.toLowerCase())) return base;
+    for (let index = 2; index < 100; index += 1) {
+      const next = `${base}-${index}`;
+      if (!used.has(next.toLowerCase())) return next;
+    }
+    return `${base}-${Date.now().toString(36)}`;
+  }
+
+  function reportsWarnings(source: readonly string[], target: string[]): void {
+    for (const warning of source) if (!target.includes(warning)) target.push(warning);
+  }
+
   seedLogs();
 
   return {
@@ -429,5 +621,7 @@ export function createMockBackend(): TunnelDeckBackend {
     setCloudflaredPath,
     loginCloudflare,
     saveSettings,
+    scanLegacyConfigs,
+    importLegacyConfigs,
   };
 }

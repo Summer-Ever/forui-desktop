@@ -15,6 +15,13 @@
 //! - `assetvault_unwatch_library(watchId) -> ()`
 //! - `assetvault_open_path(path) -> ()`
 //! - `assetvault_reveal_path(path) -> ()`
+//! - `assetvault_load_library(root) -> Option<String>`
+//! - `assetvault_save_library(root, json) -> ()`（临时文件 + rename 原子写）
+//! - `assetvault_import_paths(root, paths, projectId, copy, ignore) -> ImportSummary`
+//!   （进度事件 `assetvault://import-progress`，每 50 条一次）
+//! - `assetvault_thumb_data_url(path) -> Option<String>`（`data:image/webp;base64,...`）
+//! - `assetvault_trash_paths(root, paths) -> TrashReport`（真移动到 `<root>/trash/`）
+//! - `assetvault_delete_paths(paths) -> DeleteReport`（真删除）
 //!
 //! 依赖策略：本机没有 `tauri-plugin-dialog`（Cargo.toml 与 Cargo.lock 都没有），
 //! 按 lead 要求不擅自加依赖 —— 目录/文件选择器用 PowerShell + WinForms 兜底实现
@@ -22,11 +29,13 @@
 //! 媒体探测与缩略图复用系统 PATH 上的 `ffmpeg`/`ffprobe`（用户机器已通过 winget 安装）；
 //! 缺失时元数据退化为文件头解析（PNG/JPEG/GIF/BMP），缩略图返回不可用而不是 panic。
 
+pub mod ingest;
 pub mod meta;
 pub mod ops;
 pub mod pick;
 pub mod probe;
 pub mod scan;
+pub mod store;
 pub mod thumb;
 pub mod types;
 pub mod util;
