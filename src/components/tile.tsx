@@ -58,6 +58,8 @@ interface TileProps {
   className?: string;
   /** Anchor used by the command palette deep links. */
   id?: string;
+  /** Optional stable hook for headless tests, rendered as `data-setting-row`. */
+  dataSettingRow?: string;
 }
 
 export function Tile({
@@ -69,12 +71,14 @@ export function Tile({
   onPress,
   className,
   id,
+  dataSettingRow,
 }: TileProps) {
   const interactive = typeof onPress === "function";
 
   return (
     <div
       id={id}
+      data-setting-row={dataSettingRow}
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
       onClick={onPress}

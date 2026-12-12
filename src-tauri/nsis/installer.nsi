@@ -690,29 +690,34 @@ FunctionEnd
 ; 全新安装：优先装到 C 盘之外的第一个可用固定盘（D..Z，≥512MB 空闲且可写），否则回退到 %LOCALAPPDATA%。
 ; 只遍历 ASCII 68..90（'D'..'Z'），到 91（'['）退出；C 盘不参与。
 Function PickDeferredInstallDir
-  StrCpy $R0 68 ; 'D'
+  ; 该环境实测 System::Call 调 kernel32 返回值恒为空（连 GetTickCount 都空），
+  ; 因此不用 System 插件/DriveSpace：可写性用原生 CreateDirectory 探测，
+  ; 空闲空间用 nsExec 调 powershell 查（探测失败就接受该盘，避免全掉回 C 盘）。
+  StrCpy $R7 "DEFGHIJKLMNOPQRSTUVWXYZ"
+  StrCpy $R0 0
   pick_loop:
-    IntCmp $R0 91 pick_done 0 pick_done
-    IntFmt $R1 "%c" $R0
-    System::Call 'kernel32::GetDriveTypeW(t "$R1:\") i .r2'
-    ${If} $R2 == 3
-      ${DriveSpace} "$R1:\" "/M=free" $R3
-      ${IfNot} ${Errors}
-        ${If} $R3 > 512
-          ClearErrors
-          CreateDirectory "$R1:\${PRODUCTNAME}"
-          ${IfNot} ${Errors}
-            RMDir "$R1:\${PRODUCTNAME}"
-            StrCpy $INSTDIR "$R1:\${PRODUCTNAME}"
-            Return
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
+    StrCpy $R1 $R7 1 $R0
+    StrCmp $R1 "" pick_done
+    StrCpy $R2 "$R1:\"
+    ClearErrors
+    CreateDirectory "$R2${PRODUCTNAME}"
+    IfErrors pick_next
+    RMDir "$R2${PRODUCTNAME}"
+    ; 用 [Console]::Write 输出纯数字（无换行、无格式化空格），避免再依赖 Trim 宏
+    nsExec::ExecToStack 'powershell -NoProfile -NonInteractive -Command "[Console]::Write([int]((Get-PSDrive -Name $R1).Free/1MB))"'
+    Pop $R3
+    Pop $R4
+    StrCmp $R3 "0" 0 pick_ok
+    StrCmp $R4 "" pick_ok
+    IntCmp $R4 512 pick_next pick_next pick_ok
+  pick_ok:
+    StrCpy $INSTDIR "$R2${PRODUCTNAME}"
+    Return
+  pick_next:
     IntOp $R0 $R0 + 1
     Goto pick_loop
   pick_done:
-  StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+    StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
 FunctionEnd
 
 Function RestorePreviousInstallLocation

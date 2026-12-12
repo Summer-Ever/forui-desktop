@@ -3,7 +3,7 @@
 > 本文件由 `tools/gen-catalog.mjs` 从 `src/catalog/*.ts` 自动生成，请勿手改。
 > 改条目后运行 `node tools/gen-catalog.mjs`；页面/组件的代码改动不会自动改这里，状态要人工维护。
 
-统计：共 **51** 条 · core **13** · keep **34** · demo **4**；来源 3 个文件。
+统计：共 **52** 条 · core **13** · keep **35** · demo **4**；来源 4 个文件。
 
 ## 页面（可路由）
 
@@ -38,6 +38,7 @@
 | Switch | core · 地基 | `src/components/ui/switch.tsx` | 立即生效的二元开关（启用、跟随系统、只看 demo） | 不要删。设置页与工具条的开关都依赖它 |
 | Toast | core · 地基 | `src/components/ui/sonner.tsx` | 操作完成后的轻量全局反馈，经 notify() 调用，3–5 秒自动消失 | 不要删。App 根部已挂 Toaster，删掉会让所有 notify 调用失效 |
 | Tooltip | core · 地基 | `src/components/ui/tooltip.tsx` | 图标按钮等无文字控件在悬停时补充说明 | 不要删。App 根部已提供 TooltipProvider，外壳与图标按钮都在用 |
+| 启动设置状态源（开机自启 / 静默启动到托盘） | keep · 保留 | `src/lib/startup-settings.ts` | 设置页「启动」分组的状态来源：封装 invoke settings_get / settings_set_autostart / settings_set_silent，切换时乐观更新、失败回滚并给出行内提示；非 Tauri 环境或命令尚未就绪时降级为「不可用 / 读取失败」，不抛未捕获错误、不让设置页崩掉。 | 保留。它只依赖 @tauri-apps/api/core 与设置页；若产品删掉开机自启/静默启动需求，需同时删掉设置页「启动」分组、src/lib/ui-focus.ts 的 autostart 与 silentStart 两个 key、本条目，并重跑 node tools/gen-catalog.mjs。 |
 | Alert | keep · 保留 | `src/components/ui/alert.tsx` | 页内常驻提示（信息/成功/警告/危险），不消失、不遮挡内容 | 若所有提示统一改成 Toast 且没有常驻说明需求，可删 |
 | Avatar | keep · 保留 | `src/components/ui/avatar.tsx` | 显示用户或团队头像，无图时回退首字母；AvatarGroup 用于成员堆叠 | 若产品没有账号/成员概念，或只显示纯文本用户名，可连同 demo 一起删 |
 | Breadcrumb | keep · 保留 | `src/components/ui/breadcrumb.tsx` | 展示「首页 / 列表 / 详情」层级并支持一键回跳 | 若产品只有一层页面、没有详情层级，可删 |
@@ -76,6 +77,7 @@
 | --- | --- | --- | --- | --- |
 | `src\catalog\components.ts` | 32 | 10 | 19 | 3 |
 | `src\catalog\data.ts` | 13 | 0 | 13 | 0 |
+| `src\catalog\settings.ts` | 1 | 0 | 1 | 0 |
 | `src\catalog\shell.ts` | 6 | 3 | 2 | 1 |
 
 _清单是给下一个 AI 的入口：先读本表，再读 `KEEP-OR-DELETE.md` 决定删留。_

@@ -3,7 +3,7 @@
 > 本文件由 `tools/gen-catalog.mjs` 从 `src/catalog/*.ts` 自动生成，请勿手改。
 > 给下一个 AI 的行动指南：先读这里，再读 `COMPONENTS.md`；要删东西时按下面的步骤走。
 
-统计：共 **51** 条（core 13 / keep 34 / demo 4），来自 3 个 catalog 文件。
+统计：共 **52** 条（core 13 / keep 35 / demo 4），来自 4 个 catalog 文件。
 
 ## 这个仓库是什么
 
@@ -90,9 +90,9 @@ export default function XxxPage() { return <div className="page-pad">…</div>; 
 | 状态 | 数量 |
 | --- | --- |
 | core | 13 |
-| keep | 34 |
+| keep | 35 |
 | demo | 4 |
-| **合计** | **51** |
+| **合计** | **52** |
 
 ## 每次改完的验证
 

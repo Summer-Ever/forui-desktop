@@ -677,7 +677,13 @@ await capture({ name: "about-dark", width: 1280, height: 720, hash: "about", dar
   await collapse.click();
   await sleep(400);
   metrics = await measure(page);
-  expect("sidebar collapses", metrics.asideWidth === 0, `width=${metrics.asideWidth}`);
+  // The collapse target is the 56 px icon rail, not a hidden sidebar: the
+  // narrowest allowed form is a fixed column of square icons.
+  expect(
+    "sidebar collapses to the 56 px rail",
+    Math.abs(metrics.asideWidth - 56) <= 1,
+    `width=${metrics.asideWidth}`,
+  );
   await page.screenshot({ path: path.join(OUT, "sidebar-collapsed.png") });
   results.push({ name: "sidebar-collapsed", file: path.join(OUT, "sidebar-collapsed.png"), viewport: "1280x720", hash: "overview", ...metrics });
 
@@ -1278,6 +1284,76 @@ const ACCENT_TABLE = [
   await context.close();
 }
 
+/* Startup group: two rows, each with a role=switch.
+ *
+ * Deliberately NOT asserting on/off state: the Rust `settings_*` commands are
+ * owned by a parallel executor and may not be compiled into the dev build yet,
+ * so the rows legitimately render as 读取失败/不可用. Only structure is stable. */
+{
+  const { page, context } = await open(1280, 720, "settings", {
+    prefs: { "forui.themeMode": "light" },
+  });
+  const startup = await page.evaluate(() => {
+    const readRow = (id) => {
+      const row = document.getElementById(id);
+      if (!row) return null;
+      const sw = row.querySelector('[role="switch"]');
+      return {
+        text: (row.textContent ?? "").replace(/\s+/g, " ").trim(),
+        dataSettingRow: row.getAttribute("data-setting-row"),
+        switch: Boolean(sw),
+        ariaLabel: sw?.getAttribute("aria-label") ?? null,
+        // Recorded for the report, never asserted (state is backend-owned).
+        checked: sw?.getAttribute("aria-checked") ?? null,
+        disabled: sw?.disabled ?? null,
+      };
+    };
+    const group = document.querySelector('[data-tile-group="启动"]');
+    return {
+      group: Boolean(group),
+      autostart: readRow("setting-autostart"),
+      silent: readRow("setting-silent-start"),
+      switchCount: document.querySelectorAll(
+        '[id="setting-autostart"] [role="switch"], [id="setting-silent-start"] [role="switch"]',
+      ).length,
+    };
+  });
+  expect("settings: 「启动」group exists", startup.group, JSON.stringify(startup));
+  expect(
+    "settings: 开机自启 row has a role=switch",
+    Boolean(startup.autostart?.switch) && startup.autostart.text.includes("开机自启"),
+    JSON.stringify(startup.autostart),
+  );
+  expect(
+    "settings: 静默启动到托盘 row has a role=switch",
+    Boolean(startup.silent?.switch) &&
+      startup.silent.text.includes("静默启动到托盘"),
+    JSON.stringify(startup.silent),
+  );
+  expect(
+    "settings: both startup rows are anchored with data-setting-row",
+    startup.autostart?.dataSettingRow === "autostart" &&
+      startup.silent?.dataSettingRow === "silent-start",
+    JSON.stringify({
+      autostart: startup.autostart?.dataSettingRow,
+      silent: startup.silent?.dataSettingRow,
+    }),
+  );
+  expect(
+    "settings: exactly two switches in the startup group",
+    startup.switchCount === 2,
+    `switchCount=${startup.switchCount}`,
+  );
+  const startupGroup = await page.$('[data-tile-group="启动"]');
+  if (startupGroup) {
+    await startupGroup.scrollIntoView();
+    await sleep(200);
+    await startupGroup.screenshot({ path: path.join(OUT, "settings-startup.png") });
+    results.push({ name: "settings-startup", group: "启动", switchCount: startup.switchCount });
+  }
+  await context.close();
+}
+
 /* Font matrix: 3 interface families x 3 heading families. */
 const FONT_UI_EXPECT = { system: "Segoe UI Variable Text", inter: "Inter", noto: "Noto Sans SC" };
 const FONT_HEAD_EXPECT = { sans: null, serif: "Noto Serif SC", mono: "Consolas" };
@@ -1441,9 +1517,10 @@ for (const dark of [false, true]) {
     JSON.stringify(persisted),
   );
 
-  // Sidebar collapse must survive a reload too.
+  // The rail (icon-only collapse) must survive a reload too: 56 px column,
+  // square items, an expander, and 关于 still reachable without hovering.
   const collapsedBefore = await page.evaluate(() => {
-    const stored = localStorage.getItem("forui.sidebarCollapsed");
+    const stored = localStorage.getItem("forui.sidebarRail");
     const btn = [...document.querySelectorAll('[aria-label="收起侧边栏"]')].find(
       (b) => b.offsetParent !== null,
     );
@@ -1454,19 +1531,28 @@ for (const dark of [false, true]) {
   await page.reload({ waitUntil: "networkidle0" });
   await page.waitForSelector("aside");
   await sleep(350);
-  const afterReload = await page.evaluate(() => ({
-    stored: localStorage.getItem("forui.sidebarCollapsed"),
-    asideWidth: document.querySelector("aside")?.getBoundingClientRect().width ?? -1,
-    expander: Boolean(document.querySelector('[aria-label="展开侧边栏"]')),
-    about: Boolean(document.querySelector("[data-collapsed-about]")),
-  }));
+  const afterReload = await page.evaluate(() => {
+    const first = document.querySelector("[data-sidebar-item]");
+    const box = first?.getBoundingClientRect();
+    return {
+      stored: localStorage.getItem("forui.sidebarRail"),
+      asideWidth: document.querySelector("aside")?.getBoundingClientRect().width ?? -1,
+      railItem: first?.getAttribute("data-rail") ?? null,
+      railItemBox: box ? [Math.round(box.width), Math.round(box.height)] : null,
+      expander: Boolean(document.querySelector('[aria-label="展开侧边栏"]')),
+      about: Boolean(document.querySelector("[data-sidebar-about] button")),
+    };
+  });
   expect(
-    "persistence: collapse survives reload (stored=true, width 0)",
-    afterReload.stored === "true" && afterReload.asideWidth < 2 && afterReload.expander,
+    "persistence: rail survives reload (stored=true, width 56, square items)",
+    afterReload.stored === "true" &&
+      Math.abs(afterReload.asideWidth - 56) <= 1 &&
+      afterReload.railItem === "true" &&
+      afterReload.expander,
     `${JSON.stringify(afterReload)} before=${collapsedBefore}`,
   );
   expect(
-    "sidebar: 关于 stays reachable when collapsed",
+    "sidebar: 关于 stays reachable on the rail",
     afterReload.about,
     JSON.stringify(afterReload),
   );

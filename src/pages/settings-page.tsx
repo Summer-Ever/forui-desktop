@@ -2,10 +2,12 @@ import * as React from "react";
 import {
   Bell,
   Check,
+  EyeOff,
   Layers,
   Monitor,
   Moon,
   Palette,
+  Power,
   Proportions,
   Sun,
   Terminal,
@@ -54,6 +56,11 @@ import {
 } from "@/lib/ui-focus";
 import { log } from "@/lib/logs";
 import {
+  STARTUP_STATUS_TEXT,
+  useStartupSettings,
+  type StartupRow,
+} from "@/lib/startup-settings";
+import {
   applyDarkLevel,
   DARK_LEVEL_MAX,
   DARK_LEVEL_MIN,
@@ -88,6 +95,38 @@ export function SettingsPage({ focus = null }: SettingsPageProps) {
     setDarkLevel,
     reset,
   } = usePreferences();
+
+  // Startup switches live in Rust (`settings_*`), not in localStorage. Until
+  // those commands exist the rows degrade to an inline hint instead of
+  // breaking the page — see `useStartupSettings`.
+  const {
+    settings: startup,
+    status: startupStatus,
+    hint: startupHint,
+    pending: startupPending,
+    toggle: toggleStartup,
+  } = useStartupSettings();
+
+  const startupBusy = startupStatus === "loading";
+  const startupUsable = startupStatus !== "unavailable" && !startupBusy;
+  const startupDetailsFor = (row: StartupRow) => {
+    if (startupHint?.row === row) {
+      return (
+        <span className="text-xs text-destructive" role="status">
+          {startupHint.text}
+        </span>
+      );
+    }
+    if (startupPending === row) {
+      return <span className="text-xs text-muted-foreground">保存中…</span>;
+    }
+    if (startupStatus === "ready") return null;
+    return (
+      <span className="text-xs text-muted-foreground">
+        {STARTUP_STATUS_TEXT[startupStatus]}
+      </span>
+    );
+  };
 
   const [resetArmed, setResetArmed] = React.useState(false);
   const resetTimer = React.useRef<number | null>(null);
@@ -401,6 +440,49 @@ export function SettingsPage({ focus = null }: SettingsPageProps) {
               />
             }
             onPress={() => setHardwareAcceleration(!prefs.hardwareAcceleration)}
+          />
+        </TileGroup>
+
+        {/* 启动 */}
+        <TileGroup
+          label="启动"
+          description="登录 Windows 后的启动方式，由桌面端原生能力控制"
+        >
+          <Tile
+            id={SETTING_ROW_IDS.autostart}
+            dataSettingRow="autostart"
+            className={ringFor("autostart")}
+            icon={<Power />}
+            title="开机自启"
+            subtitle="登录 Windows 后自动启动 Forui Desktop"
+            details={startupDetailsFor("autostart")}
+            suffix={
+              <Switch
+                checked={startup.autostart}
+                disabled={!startupUsable || startupPending !== null}
+                onCheckedChange={(next) => toggleStartup("autostart", next)}
+                aria-label="开机自启"
+              />
+            }
+            onPress={() => toggleStartup("autostart", !startup.autostart)}
+          />
+          <Tile
+            id={SETTING_ROW_IDS.silentStart}
+            dataSettingRow="silent-start"
+            className={ringFor("silentStart")}
+            icon={<EyeOff />}
+            title="静默启动到托盘"
+            subtitle="启动时不显示主窗口，直接驻留系统托盘"
+            details={startupDetailsFor("silentStart")}
+            suffix={
+              <Switch
+                checked={startup.silentStart}
+                disabled={!startupUsable || startupPending !== null}
+                onCheckedChange={(next) => toggleStartup("silentStart", next)}
+                aria-label="静默启动到托盘"
+              />
+            }
+            onPress={() => toggleStartup("silentStart", !startup.silentStart)}
           />
         </TileGroup>
 

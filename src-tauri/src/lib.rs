@@ -1,12 +1,24 @@
+use serde::{Deserialize, Serialize};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
 // 窗口生命周期约定：关闭主窗口 = 隐藏到托盘（CloseRequested 中 prevent_close + hide），
 // 进程继续常驻；只有托盘菜单「退出」会把 QUITTING 置 true 后 app.exit(0)。
 // 若将来移除托盘，需要改回“关闭最后一个窗口即进程退出”的 Tauri 默认行为。
+//
+// 窗口尺寸记忆也在本文件：状态文件 app_config_dir()/window-state.json（逻辑像素），
+// 启动时在 win.show() 之前恢复，Resized/Moved 事件 500ms 防抖写盘，最小化不写。
+//
+// 开机自启 + 静默启动设置（任务三）：自启项是 HKCU\...\Run 下值名 "Forui Desktop"，
+// 静默开关持久化在 app_config_dir()/app-settings.json；命令为 settings_get /
+// settings_set_autostart / settings_set_silent。
 
 /// 托盘「退出」已经发起时置 true，CloseRequested 不再拦截。
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -83,6 +95,424 @@ fn show_main_window(app: &tauri::AppHandle) {
   }
 }
 
+// ===== 窗口尺寸/位置记忆（任务一） =====
+// 状态文件：app_config_dir()/window-state.json，逻辑像素。
+// 启动时在 win.show() 之前恢复（最大化：先 set_size 再 maximize），
+// Resized/Moved 事件 500ms 防抖写盘，CloseRequested 同步写一次，最小化跳过。
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct WindowState {
+  width: f64,
+  height: f64,
+  x: i32,
+  y: i32,
+  #[serde(default)]
+  maximized: bool,
+}
+
+/// 最近一次“非最大化”的窗口几何（逻辑像素）。最大化时也用它写盘，
+/// 这样下次还原成小窗口时不会拿到最大化后的尺寸。
+#[derive(Debug, Clone, Copy)]
+struct NormalGeometry {
+  width: f64,
+  height: f64,
+  x: i32,
+  y: i32,
+}
+
+static LAST_NORMAL: Mutex<Option<NormalGeometry>> = Mutex::new(None);
+/// 防抖写盘：Resized/Moved 只投递信号，后台线程在最后一次事件 500ms 后落盘。
+static SAVE_TX: OnceLock<Sender<()>> = OnceLock::new();
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
+  match app.path().app_config_dir() {
+    Ok(dir) => Some(dir.join("window-state.json")),
+    Err(err) => {
+      eprintln!("[forui] window-state: app_config_dir unavailable: {err}");
+      None
+    }
+  }
+}
+
+/// 当前窗口几何换算成逻辑像素；尺寸非法（0 等）返回 None，避免写坏状态文件。
+fn logical_geometry(win: &WebviewWindow<tauri::Wry>) -> Option<NormalGeometry> {
+  let scale = win.scale_factor().ok()?;
+  if !(scale > 0.0) {
+    return None;
+  }
+  let size = win.inner_size().ok()?.to_logical::<f64>(scale);
+  let pos = win.outer_position().ok()?.to_logical::<i32>(scale);
+  if size.width < 1.0 || size.height < 1.0 {
+    return None;
+  }
+  Some(NormalGeometry {
+    width: size.width,
+    height: size.height,
+    x: pos.x,
+    y: pos.y,
+  })
+}
+
+/// 判断几何是否“铺满当前显示器工作区”（最大化窗口在无边框实现下 inner_size 恰好等于工作区）。
+/// 这是 is_maximized() 之外的第二道防线：绝不把最大化尺寸当成“上次小窗尺寸”写盘。
+fn geometry_fills_work_area(win: &WebviewWindow<tauri::Wry>, geo: &NormalGeometry) -> bool {
+  let Ok(Some(monitor)) = win.current_monitor() else {
+    return false;
+  };
+  let scale = monitor.scale_factor();
+  if !(scale > 0.0) {
+    return false;
+  }
+  let work = monitor.work_area();
+  let work_w = work.size.width as f64 / scale;
+  let work_h = work.size.height as f64 / scale;
+  geo.width >= work_w - 2.0 && geo.height >= work_h - 2.0
+}
+
+/// 读状态文件。文件不存在返回 None（保持 tauri.conf 的默认尺寸与 center:true）。
+fn read_window_state(app: &AppHandle) -> Option<WindowState> {
+  let path = window_state_path(app)?;
+  let raw = match std::fs::read_to_string(&path) {
+    Ok(raw) => raw,
+    Err(err) => {
+      if err.kind() != std::io::ErrorKind::NotFound {
+        eprintln!("[forui] window-state read failed ({}): {err}", path.display());
+      }
+      return None;
+    }
+  };
+  match serde_json::from_str::<WindowState>(&raw) {
+    Ok(state) if state.width >= 1.0 && state.height >= 1.0 => Some(state),
+    Ok(state) => {
+      eprintln!(
+        "[forui] window-state ignored: non-positive size {}x{}",
+        state.width, state.height
+      );
+      None
+    }
+    Err(err) => {
+      eprintln!("[forui] window-state parse failed ({}): {err}", path.display());
+      None
+    }
+  }
+}
+
+/// 记录的位置（逻辑像素）是否落在某个显示器工作区内。
+/// 工作区是物理像素，按该屏缩放因子换算；同时接受“值本来就是物理像素”的情况。
+fn position_is_on_screen(app: &AppHandle, x: i32, y: i32) -> bool {
+  let monitors = match app.available_monitors() {
+    Ok(monitors) => monitors,
+    Err(err) => {
+      eprintln!("[forui] window-state: available_monitors failed: {err}");
+      return false;
+    }
+  };
+  for monitor in &monitors {
+    let work = monitor.work_area();
+    let left = work.position.x as f64;
+    let top = work.position.y as f64;
+    let right = left + work.size.width as f64;
+    let bottom = top + work.size.height as f64;
+    for scale in [monitor.scale_factor(), 1.0] {
+      let px = x as f64 * scale;
+      let py = y as f64 * scale;
+      if px >= left && px <= right && py >= top && py <= bottom {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// 启动时恢复窗口尺寸/位置/最大化状态；必须在 win.show() 之前调用。
+fn restore_window_state(win: &WebviewWindow<tauri::Wry>, app: &AppHandle) {
+  let Some(state) = read_window_state(app) else {
+    return;
+  };
+  if let Err(err) = win.set_size(LogicalSize::new(state.width, state.height)) {
+    eprintln!("[forui] window-state set_size failed: {err}");
+  }
+  if let Ok(mut slot) = LAST_NORMAL.lock() {
+    *slot = Some(NormalGeometry {
+      width: state.width,
+      height: state.height,
+      x: state.x,
+      y: state.y,
+    });
+  }
+  if position_is_on_screen(app, state.x, state.y) {
+    if let Err(err) = win.set_position(LogicalPosition::new(state.x, state.y)) {
+      eprintln!("[forui] window-state set_position failed: {err}");
+    }
+  } else {
+    eprintln!(
+      "[forui] window-state position ({}, {}) is off-screen -> keep centered",
+      state.x, state.y
+    );
+  }
+  if state.maximized {
+    if let Err(err) = win.maximize() {
+      eprintln!("[forui] window-state maximize failed: {err}");
+    }
+  }
+  eprintln!(
+    "[forui] window-state restored: {}x{} at ({}, {}) maximized={}",
+    state.width, state.height, state.x, state.y, state.maximized
+  );
+}
+
+/// 同步写盘：最小化时直接跳过（几何不可信，别用 0×0 覆盖好值）。
+fn write_window_state(app: &AppHandle, win: &WebviewWindow<tauri::Wry>) {
+  if win.is_minimized().unwrap_or(false) {
+    return;
+  }
+  let maximized = win.is_maximized().unwrap_or(false);
+  if !maximized {
+    let Some(geo) = logical_geometry(win) else {
+      eprintln!("[forui] window-state skipped: empty geometry");
+      return;
+    };
+    if geometry_fills_work_area(win, &geo) {
+      // 兜底：保留上一次真正的非最大化尺寸，不把铺满工作区的尺寸写进“上次小窗”。
+      eprintln!(
+        "[forui] window-state: {}x{} fills work area, keeping previous normal size",
+        geo.width, geo.height
+      );
+    } else if let Ok(mut slot) = LAST_NORMAL.lock() {
+      *slot = Some(geo);
+    }
+  }
+  let remembered = LAST_NORMAL.lock().ok().and_then(|slot| *slot);
+  let Some(geo) = remembered.or_else(|| logical_geometry(win)) else {
+    eprintln!("[forui] window-state skipped: no usable geometry");
+    return;
+  };
+  let state = WindowState {
+    width: geo.width,
+    height: geo.height,
+    x: geo.x,
+    y: geo.y,
+    maximized,
+  };
+  let Some(path) = window_state_path(app) else {
+    return;
+  };
+  if let Some(dir) = path.parent() {
+    if let Err(err) = std::fs::create_dir_all(dir) {
+      eprintln!("[forui] window-state mkdir failed ({}): {err}", dir.display());
+      return;
+    }
+  }
+  let Ok(json) = serde_json::to_string_pretty(&state) else {
+    eprintln!("[forui] window-state serialize failed");
+    return;
+  };
+  match std::fs::write(&path, json.as_bytes()) {
+    Ok(()) => eprintln!(
+      "[forui] window-state saved: {}x{} at ({}, {}) maximized={} -> {}",
+      state.width, state.height, state.x, state.y, state.maximized, path.display()
+    ),
+    Err(err) => eprintln!("[forui] window-state write failed ({}): {err}", path.display()),
+  }
+}
+
+/// 后台防抖写盘线程：事件停止 500ms 后才真正写文件。
+fn spawn_window_state_saver(app: AppHandle) {
+  let (tx, rx) = mpsc::channel::<()>();
+  if SAVE_TX.set(tx).is_err() {
+    return; // setup 只跑一次
+  }
+  let spawned = std::thread::Builder::new()
+    .name("forui-window-state".to_string())
+    .spawn(move || {
+      while rx.recv().is_ok() {
+        loop {
+          match rx.recv_timeout(SAVE_DEBOUNCE) {
+            Ok(()) => continue,
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => return,
+          }
+        }
+        if let Some(win) = app.get_webview_window("main") {
+          write_window_state(&app, &win);
+        }
+      }
+    });
+  if let Err(err) = spawned {
+    eprintln!("[forui] window-state saver thread spawn failed: {err}");
+  }
+}
+
+fn schedule_window_state_save() {
+  if let Some(tx) = SAVE_TX.get() {
+    let _ = tx.send(());
+  }
+}
+
+// ===== 设置：开机自启 + 静默启动（任务三） =====
+// 自启开关以注册表 HKCU\...\Run 为准（settings_get 每次实时读，不做内存缓存）；
+// 静默启动开关持久化在 app_config_dir()/app-settings.json（{"silentStart":bool}），
+// 与 window-state.json 分开存放，互不影响。所有写盘失败只 eprintln!，不 panic。
+
+const AUTOSTART_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_VALUE_NAME: &str = "Forui Desktop";
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct AppSettings {
+  #[serde(rename = "silentStart", default)]
+  silent_start: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct SettingsSnapshot {
+  autostart: bool,
+  #[serde(rename = "silentStart")]
+  silent_start: bool,
+}
+
+fn app_settings_path(app: &AppHandle) -> Option<PathBuf> {
+  match app.path().app_config_dir() {
+    Ok(dir) => Some(dir.join("app-settings.json")),
+    Err(err) => {
+      eprintln!("[forui] app-settings: app_config_dir unavailable: {err}");
+      None
+    }
+  }
+}
+
+fn read_app_settings(app: &AppHandle) -> AppSettings {
+  let Some(path) = app_settings_path(app) else {
+    return AppSettings::default();
+  };
+  let raw = match std::fs::read_to_string(&path) {
+    Ok(raw) => raw,
+    Err(err) => {
+      if err.kind() != std::io::ErrorKind::NotFound {
+        eprintln!("[forui] app-settings read failed ({}): {err}", path.display());
+      }
+      return AppSettings::default();
+    }
+  };
+  match serde_json::from_str::<AppSettings>(&raw) {
+    Ok(settings) => settings,
+    Err(err) => {
+      eprintln!("[forui] app-settings parse failed ({}): {err}", path.display());
+      AppSettings::default()
+    }
+  }
+}
+
+fn save_app_settings(app: &AppHandle, settings: AppSettings) {
+  let Some(path) = app_settings_path(app) else {
+    return;
+  };
+  if let Some(dir) = path.parent() {
+    if let Err(err) = std::fs::create_dir_all(dir) {
+      eprintln!("[forui] app-settings mkdir failed ({}): {err}", dir.display());
+      return;
+    }
+  }
+  let Ok(json) = serde_json::to_string_pretty(&settings) else {
+    eprintln!("[forui] app-settings serialize failed");
+    return;
+  };
+  match std::fs::write(&path, json.as_bytes()) {
+    Ok(()) => eprintln!(
+      "[forui] app-settings saved: silentStart={} -> {}",
+      settings.silent_start,
+      path.display()
+    ),
+    Err(err) => eprintln!("[forui] app-settings write failed ({}): {err}", path.display()),
+  }
+}
+
+/// 实时读注册表：Run 键下存在值名 "Forui Desktop" 即视为已开启自启。
+fn autostart_enabled() -> bool {
+  std::process::Command::new("reg")
+    .args(["query", AUTOSTART_RUN_KEY, "/v", AUTOSTART_VALUE_NAME])
+    .output()
+    .map(|out| out.status.success())
+    .unwrap_or(false)
+}
+
+/// 写/删注册表自启项。debug 构建拒绝写入，避免把 target\debug\forui_tauri.exe 塞进用户注册表。
+fn set_autostart_reg(enabled: bool) -> Result<(), String> {
+  #[cfg(debug_assertions)]
+  {
+    let _ = enabled;
+    return Err("开发模式不支持开机自启（请用 release 安装包验证）".to_string());
+  }
+  #[cfg(not(debug_assertions))]
+  {
+    if !enabled && !autostart_enabled() {
+      return Ok(()); // 已经不存在，删除视为成功
+    }
+    let exe = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
+    let output = if enabled {
+      // 值数据形如 "D:\Forui Desktop\forui_tauri.exe" --autostart
+      let data = format!("\"{}\" --autostart", exe.display());
+      std::process::Command::new("reg")
+        .args([
+          "add",
+          AUTOSTART_RUN_KEY,
+          "/v",
+          AUTOSTART_VALUE_NAME,
+          "/t",
+          "REG_SZ",
+          "/d",
+          &data,
+          "/f",
+        ])
+        .output()
+    } else {
+      std::process::Command::new("reg")
+        .args(["delete", AUTOSTART_RUN_KEY, "/v", AUTOSTART_VALUE_NAME, "/f"])
+        .output()
+    };
+    match output {
+      Ok(out) if out.status.success() => Ok(()),
+      Ok(out) => Err(format!(
+        "reg {:?} failed (exit {:?}): {}",
+        if enabled { "add" } else { "delete" },
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).trim()
+      )),
+      Err(err) => Err(format!("reg spawn failed: {err}")),
+    }
+  }
+}
+
+#[tauri::command]
+fn settings_get(app: AppHandle) -> SettingsSnapshot {
+  SettingsSnapshot {
+    autostart: autostart_enabled(),
+    silent_start: read_app_settings(&app).silent_start,
+  }
+}
+
+#[tauri::command]
+fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot, String> {
+  set_autostart_reg(enabled)?;
+  let settings = read_app_settings(&app);
+  save_app_settings(&app, settings);
+  Ok(SettingsSnapshot {
+    autostart: autostart_enabled(),
+    silent_start: settings.silent_start,
+  })
+}
+
+#[tauri::command]
+fn settings_set_silent(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot, String> {
+  let mut settings = read_app_settings(&app);
+  settings.silent_start = enabled;
+  save_app_settings(&app, settings);
+  Ok(SettingsSnapshot {
+    autostart: autostart_enabled(),
+    silent_start: settings.silent_start,
+  })
+}
+
 /// 托盘失败只打日志，绝不 panic（托盘不是启动的必要条件）。
 fn setup_tray(app: &tauri::App) {
   let open_item = match MenuItem::with_id(app, "tray-open", "打开主界面", true, None::<&str>) {
@@ -121,6 +551,10 @@ fn setup_tray(app: &tauri::App) {
       "tray-quit" => {
         eprintln!("[forui] tray menu 'tray-quit' clicked -> app.exit(0)");
         QUITTING.store(true, Ordering::SeqCst);
+        // 退出前同步落一次窗口状态（tray-quit 是唯一的正常退出路径）。
+        if let Some(win) = app.get_webview_window("main") {
+          write_window_state(app, &win);
+        }
         app.exit(0);
       }
       _ => {}
@@ -162,14 +596,31 @@ pub fn run() {
         let _ = win.set_focus();
       }
     }))
+    .invoke_handler(tauri::generate_handler![
+      settings_get,
+      settings_set_autostart,
+      settings_set_silent
+    ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。
-    .on_window_event(|window, event| {
-      if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。
+    .on_window_event(|window, event| match event {
+      tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+        if window.label() == "main" {
+          // 只投递信号；几何在 500ms 后的写盘线程里采样（那时 is_maximized 已经稳定，
+          // 不会像在事件回调里那样把最大化尺寸误记为“上次小窗尺寸”）。
+          schedule_window_state_save();
+        }
+      }
+      tauri::WindowEvent::CloseRequested { api, .. } => {
         if !QUITTING.load(Ordering::SeqCst) {
           api.prevent_close();
+          if let Some(win) = window.app_handle().get_webview_window(window.label()) {
+            write_window_state(&window.app_handle(), &win);
+          }
           let _ = window.hide();
         }
       }
+      _ => {}
     })
     .setup(|app| {
       if cfg!(debug_assertions) {
@@ -181,14 +632,22 @@ pub fn run() {
       }
 
       // 窗口在 conf 里默认 visible=false，避免首帧白闪。
-      // FORUI_HIDDEN=1 时完全不显示窗口（供无头视觉校验用，用户屏幕上不弹任何东西），
+      // 静默启动：无头校验环境变量、命令行 --silent、或用户设置 silentStart=true，三者任一即可。
       // 渲染与布局照常进行，配合 WebView2 的 --remote-debugging-port 取 CDP 截图。
-      let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false);
+      let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false)
+        || std::env::args().any(|arg| arg == "--silent")
+        || read_app_settings(app.handle()).silent_start;
       if let Some(win) = app.get_webview_window("main") {
+        // 尺寸/位置记忆必须在 show() 之前恢复，否则会先按 conf 默认尺寸闪一下。
+        restore_window_state(&win, app.handle());
+        spawn_window_state_saver(app.handle().clone());
         if !hidden {
           let _ = win.show();
           let _ = win.set_focus();
         } else {
+          // 恢复最大化时 Windows 的 ShowWindow(SW_MAXIMIZE) 可能把隐藏窗口显示出来，
+          // 无头模式再藏一次，保证屏幕上不弹窗（最大化状态本身不受影响）。
+          let _ = win.hide();
           eprintln!("[forui] FORUI_HIDDEN=1 -> window stays hidden");
         }
       }

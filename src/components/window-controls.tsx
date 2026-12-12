@@ -2,12 +2,14 @@ import * as React from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
 
+import { isTauriHost } from "@/lib/tauri-host";
 import { cn } from "@/lib/utils";
 
-/** True only when the page runs inside the Tauri WebView2 host (not `vite`). */
-export function isTauriHost(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
+/**
+ * Re-exported for the shell components that historically imported the probe
+ * from here; the implementation lives in `@/lib/tauri-host`.
+ */
+export { isTauriHost };
 
 /**
  * Floating window buttons (minimise / maximise / close) for the frameless

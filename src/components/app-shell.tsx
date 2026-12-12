@@ -9,6 +9,8 @@ import {
   Moon,
   ChevronDown,
   PanelLeft,
+  PanelLeftOpen,
+  Rows3,
   Search,
   Sun,
   type LucideIcon,
@@ -69,14 +71,39 @@ export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 380;
 export const SIDEBAR_DEFAULT_WIDTH = 240;
 const SIDEBAR_STORAGE_KEY = "forui:sidebarWidth";
-/** Persisted collapse state; the expander must survive a real app restart. */
+/** Width of the icon-only rail (the collapsed sidebar). Fixed by design: the
+ *  rail is 56 px — a 40 px square hit target with 8 px gutters — and it is
+ *  deliberately *not* resizable, because "a slightly wider rail" trades away
+ *  the whole point of the rail (one square icon column, nothing else). */
+export const SIDEBAR_RAIL_WIDTH = 56;
+/** Persisted rail state; the icon rail must survive a real app restart. */
+const SIDEBAR_RAIL_KEY = "forui.sidebarRail";
+/** Legacy key: when "collapsed" only ever meant "fully hidden", folding the
+ *  sidebar wrote this one. It still opens the rail, so an existing install
+ *  keeps the shape the user last asked for. */
 const SIDEBAR_COLLAPSED_KEY = "forui.sidebarCollapsed";
+/** Whether the rail prints group headings ("主导航" / "工具" …). Default on:
+ *  the grouping is real information. Long names truncate (title tooltip) so a
+ *  four-character group can never widen the fixed 56 px column. */
+const SIDEBAR_RAIL_LABELS_KEY = "forui.sidebarRailGroupLabels";
 
-function readSidebarCollapsed(): boolean {
+function readSidebarRail(): boolean {
   try {
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
+    return (
+      window.localStorage.getItem(SIDEBAR_RAIL_KEY) === "true" ||
+      window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"
+    );
   } catch {
     return false;
+  }
+}
+
+function readRailGroupLabels(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_RAIL_LABELS_KEY);
+    return raw === null ? true : raw === "true";
+  } catch {
+    return true;
   }
 }
 /** Below this *layout* width (viewport / uiScale) the sidebar becomes a drawer. */
@@ -134,7 +161,9 @@ export function AppShell() {
     React.useState<number>(readSidebarWidth);
   const [resizing, setResizing] = React.useState(false);
   const [pinnedCollapsed, setPinnedCollapsed] =
-    React.useState<boolean>(readSidebarCollapsed);
+    React.useState<boolean>(readSidebarRail);
+  const [railGroupLabels, setRailGroupLabels] =
+    React.useState<boolean>(readRailGroupLabels);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [settingsFocus, setSettingsFocus] = React.useState<{
@@ -145,6 +174,10 @@ export function AppShell() {
   const compact = layoutWidth < COMPACT_LAYOUT_WIDTH;
   const pinnedExpanded = !compact && !pinnedCollapsed;
   const sidebarOpen = compact ? drawerOpen : pinnedExpanded;
+  /** Only the compact layout needs the floating opener: there the sidebar is a
+   *  drawer, so a closed drawer would otherwise be unreachable. The rail owns
+   *  its own expander, and the content must not be pushed right for it. */
+  const floatingExpander = compact && !drawerOpen;
   const drawerWidth = Math.min(320, Math.max(200, Math.round(layoutWidth * 0.78)));
 
   // Hash routing: the URL is the single source of truth, so `#/settings` can be
@@ -248,6 +281,27 @@ export function AppShell() {
     }
   }, [sidebarWidth, resizing]);
 
+  // Rail state and its group-label switch persist like the width does: the
+  // shell must come back the way the user left it after a real restart.
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_RAIL_KEY, String(pinnedCollapsed));
+    } catch {
+      /* storage unavailable — the rail simply stays session-only */
+    }
+  }, [pinnedCollapsed]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_RAIL_LABELS_KEY,
+        String(railGroupLabels),
+      );
+    } catch {
+      /* storage unavailable — the labels simply stay session-only */
+    }
+  }, [railGroupLabels]);
+
   const toggleSidebar = () => {
     if (compact) setDrawerOpen((open) => !open);
     else setPinnedCollapsed((collapsed) => !collapsed);
@@ -262,14 +316,21 @@ export function AppShell() {
             the shell reads as one L-shaped block with no separator line. */}
         {!compact ? (
           <aside
-            aria-hidden={!pinnedExpanded}
-            style={{ width: pinnedExpanded ? sidebarWidth : 0 }}
+            aria-label={pinnedExpanded ? "侧边栏" : "图标栏"}
+            style={{
+              width: pinnedExpanded ? sidebarWidth : SIDEBAR_RAIL_WIDTH,
+            }}
             className={cn(
               "relative h-full shrink-0 overflow-hidden",
               !resizing && "transition-[width] duration-200 ease-out",
             )}
           >
-            <div className="flex h-full flex-col" style={{ width: sidebarWidth }}>
+            <div
+              className="flex h-full flex-col"
+              style={{
+                width: pinnedExpanded ? sidebarWidth : SIDEBAR_RAIL_WIDTH,
+              }}
+            >
               <SidebarContent
                 route={route}
                 onNavigate={navigate}
@@ -277,6 +338,11 @@ export function AppShell() {
                 samplesOpen={samplesOpen}
                 onToggleSamples={toggleSamples}
                 onOpenCommand={() => setPaletteOpen(true)}
+                rail={!pinnedExpanded}
+                railGroupLabels={railGroupLabels}
+                onToggleRailGroupLabels={() =>
+                  setRailGroupLabels((labels) => !labels)
+                }
               />
             </div>
             {pinnedExpanded ? (
@@ -322,6 +388,11 @@ export function AppShell() {
                     onToggle={toggleSidebar}
                     samplesOpen={samplesOpen}
                     onToggleSamples={toggleSamples}
+                    rail={false}
+                    railGroupLabels={railGroupLabels}
+                    onToggleRailGroupLabels={() =>
+                      setRailGroupLabels((labels) => !labels)
+                    }
                     onOpenCommand={() => {
                       setDrawerOpen(false);
                       setPaletteOpen(true);
@@ -348,7 +419,7 @@ export function AppShell() {
               transition={{ duration: 0.16, ease: "easeOut" }}
               className={cn(
                 "flex min-h-0 flex-1 flex-col",
-                !sidebarOpen && "pl-14",
+                floatingExpander && "pl-14",
               )}
             >
               <ErrorBoundary resetKey={route}>
@@ -362,10 +433,13 @@ export function AppShell() {
           </main>
         </div>
 
-        {/* Collapsed state: the expander stays at the window's top-left corner,
-            inside the band, so it never floats over the content block. */}
+        {/* Compact layouts only: the sidebar is a drawer there, so a closed
+            drawer needs a floating opener. On the wide layout the rail already
+            holds its own expander and its own 关于 item — rendering this block
+            too would stack a second, invisible-looking button on top of the
+            rail's (two overlapping hit areas at the same 24×24 spot). */}
         <AnimatePresence initial={false}>
-          {!sidebarOpen ? (
+          {compact && !drawerOpen ? (
             <React.Fragment key="collapsed-actions">
               <motion.button
                 key="expand-sidebar"
@@ -466,6 +540,11 @@ interface SidebarContentProps {
   onOpenCommand: () => void;
   samplesOpen: boolean;
   onToggleSamples: () => void;
+  /** Icon-only rail: no labels, no brand text, no resize handle. */
+  rail: boolean;
+  /** Whether the rail still prints its group headings. */
+  railGroupLabels: boolean;
+  onToggleRailGroupLabels: () => void;
 }
 
 /**
@@ -508,6 +587,9 @@ function SidebarContent({
   onOpenCommand,
   samplesOpen,
   onToggleSamples,
+  rail,
+  railGroupLabels,
+  onToggleRailGroupLabels,
 }: SidebarContentProps) {
   const { prefs, setThemeMode } = usePreferences();
   const ThemeIcon = THEME_ICONS[prefs.themeMode];
@@ -542,26 +624,74 @@ function SidebarContent({
           and the version. Nothing here may truncate: the sidebar is allowed to
           grow (and the labels to wrap) instead of eliding the name. */}
       <div data-tauri-drag-region className="flex flex-col px-3 pb-3 pt-1.5">
-        <SidebarIconButton
-          label="收起侧边栏"
-          icon={PanelLeft}
-          className="-ml-1 opacity-60 hover:opacity-100"
-          onClick={onToggle}
-        />
-        <div className="mt-1.5 flex flex-col gap-1">
-          <div className="mb-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
+        {/* Top-left cluster: collapse button first, then the theme and
+            notification glyphs the user asked to keep beside it. */}
+        <div
+          className={cn(
+            "flex items-center gap-0.5",
+            // Four 28 px buttons cannot sit in a 56 px column: on the rail the
+            // cluster stacks vertically instead of overflowing the fixed width.
+            rail && "flex-col items-center gap-1",
+          )}
+        >
+          <SidebarIconButton
+            label={rail ? "展开侧边栏" : "收起侧边栏"}
+            icon={rail ? PanelLeftOpen : PanelLeft}
+            className={cn("opacity-60 hover:opacity-100", !rail && "-ml-1")}
+            onClick={onToggle}
+          />
+          <SidebarIconButton
+            label={`主题：${THEME_MODE_LABELS[prefs.themeMode]}`}
+            icon={ThemeIcon}
+            className="opacity-60 hover:opacity-100"
+            onClick={() => setThemeMode(nextThemeMode(prefs.themeMode))}
+          />
+          <SidebarIconButton
+            label="系统通知"
+            icon={Bell}
+            className="opacity-60 hover:opacity-100"
+            onClick={() =>
+              notify({
+                icon: <Bell className="size-3.5" />,
+                title: "暂无未读通知",
+                description: "所有桌面任务运行正常。",
+              })
+            }
+          />
+          {rail ? (
+            <SidebarIconButton
+              label={railGroupLabels ? "隐藏分组名称" : "显示分组名称"}
+              icon={Rows3}
+              className="opacity-60 hover:opacity-100"
+              onClick={onToggleRailGroupLabels}
+            />
+          ) : null}
+        </div>
+        <div
+          className={cn("mt-1.5 flex flex-col gap-1", rail && "items-center")}
+        >
+          <div
+            className={cn(
+              "mb-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground",
+              rail && "mx-auto",
+            )}
+            title={rail ? APP_TITLE : undefined}
+          >
             <Layers className="size-4" />
           </div>
-          <span
-            data-brand-name
-            className="font-display break-words text-sm font-semibold leading-snug text-sidebar-foreground"
-          >
-            {APP_TITLE}
-          </span>
-          <span className="break-words text-xs leading-snug text-muted-foreground">
-            {APP_SUBTITLE}
-          </span>
-
+          {!rail ? (
+            <>
+              <span
+                data-brand-name
+                className="font-display break-words text-sm font-semibold leading-snug text-sidebar-foreground"
+              >
+                {APP_TITLE}
+              </span>
+              <span className="break-words text-xs leading-snug text-muted-foreground">
+                {APP_SUBTITLE}
+              </span>
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -591,25 +721,42 @@ function SidebarContent({
                   onClick={onToggleSamples}
                   aria-expanded={open}
                   data-nav-group-toggle={group}
-                  className="flex w-full items-center justify-between px-2 pb-1 pt-3 text-[length:var(--fs-2xs)] font-medium tracking-wide text-muted-foreground/80 transition-colors hover:text-muted-foreground"
+                  className={cn(
+                    "flex w-full items-center justify-between px-2 pb-1 pt-3 text-[length:var(--fs-2xs)] font-medium tracking-wide text-muted-foreground/80 transition-colors hover:text-muted-foreground",
+                    rail && "justify-center gap-0",
+                    rail && !railGroupLabels && "hidden",
+                  )}
                 >
                   <span>{group}</span>
-                  <ChevronDown
-                    className={cn(
-                      "size-3 opacity-60 transition-transform duration-150",
-                      !open && "-rotate-90",
-                    )}
-                  />
+                  {!rail ? (
+                    <ChevronDown
+                      className={cn(
+                        "size-3 opacity-60 transition-transform duration-150",
+                        !open && "-rotate-90",
+                      )}
+                    />
+                  ) : null}
                 </button>
               ) : (
                 <div
                   data-nav-group-label={group}
-                  className="flex items-center gap-2 px-2 pb-1 pt-3"
+                  data-rail-hidden={rail && !railGroupLabels ? "true" : undefined}
+                  title={rail ? group : undefined}
+                  className={cn(
+                    "flex items-center gap-2 px-2 pb-1 pt-3",
+                    rail && "justify-center gap-0 px-0",
+                    rail && !railGroupLabels && "hidden",
+                  )}
                 >
-                  <span className="text-[length:var(--fs-2xs)] font-medium tracking-wide text-muted-foreground/80">
+                  <span
+                    className={cn(
+                      "text-[length:var(--fs-2xs)] font-medium tracking-wide text-muted-foreground/80",
+                      rail && "block max-w-full truncate text-center",
+                    )}
+                  >
                     {group}
                   </span>
-                  {group === "主导航" ? (
+                  {!rail && group === "主导航" ? (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <button
@@ -637,6 +784,7 @@ function SidebarContent({
                       icon={pageIcon(page.icon)}
                       selected={page.path === route}
                       onSelect={() => onNavigate(page.path)}
+                      rail={rail}
                     />
                   ))}
                 </div>
@@ -654,11 +802,12 @@ function SidebarContent({
           icon={pageIcon(aboutPage?.icon ?? "Box")}
           selected={route === aboutPath}
           onSelect={() => onNavigate(aboutPath)}
+          rail={rail}
         />
       </div>
 
       {/* Pinned footer — user card */}
-      <div className="px-3 pb-3 pt-1">
+      <div className={cn("px-3 pb-3 pt-1", rail && "hidden")}>
         {/* Three rows instead of one: at 128 %+ text a 200 px sidebar cannot
             hold avatar + "Administrator" + two glyph buttons on one line, and
             eliding is not allowed — so the name/session take the full width and
@@ -675,24 +824,6 @@ function SidebarContent({
           <span className="text-xs leading-snug text-muted-foreground">
             本地桌面会话
           </span>
-          <div className="flex items-center justify-end gap-0.5">
-            <SidebarIconButton
-              label={`主题：${THEME_MODE_LABELS[prefs.themeMode]}`}
-              icon={ThemeIcon}
-              onClick={() => setThemeMode(nextThemeMode(prefs.themeMode))}
-            />
-            <SidebarIconButton
-              label="系统通知"
-              icon={Bell}
-              onClick={() =>
-                notify({
-                  icon: <Bell className="size-3.5" />,
-                  title: "暂无未读通知",
-                  description: "所有桌面任务运行正常。",
-                })
-              }
-            />
-          </div>
         </div>
       </div>
     </>
@@ -842,18 +973,30 @@ interface SidebarItemProps {
   icon: LucideIcon;
   selected: boolean;
   onSelect: () => void;
+  /** Icon-only form: 36 px square, centred, label kept as tooltip + a11y name. */
+  rail?: boolean;
 }
 
-function SidebarItem({ label, icon: Icon, selected, onSelect }: SidebarItemProps) {
+function SidebarItem({
+  label,
+  icon: Icon,
+  selected,
+  onSelect,
+  rail = false,
+}: SidebarItemProps) {
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-current={selected ? "page" : undefined}
+      aria-label={rail ? label : undefined}
+      title={rail ? label : undefined}
       data-sidebar-item
+      data-rail={rail ? "true" : undefined}
       data-selected={selected ? "true" : "false"}
       className={cn(
         "relative flex h-8 w-full items-center gap-2.5 rounded-md pl-3 pr-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        rail && "h-9 w-9 justify-center gap-0 px-0",
         selected
           ? "bg-[var(--sidebar-item-active-bg)] font-medium text-[var(--sidebar-item-active-fg)]"
           : "text-[var(--sidebar-item)] hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
@@ -869,7 +1012,8 @@ function SidebarItem({ label, icon: Icon, selected, onSelect }: SidebarItemProps
         />
       ) : null}
       <Icon className="size-4 shrink-0" />
-      <span className="truncate">{label}</span>
+      {!rail ? <span className="truncate">{label}</span> : null}
     </button>
   );
 }
+

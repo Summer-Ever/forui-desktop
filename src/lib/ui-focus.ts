@@ -12,7 +12,9 @@ export type SettingsFocusKey =
   | "themeMode"
   | "accent"
   | "fontUi"
-  | "fontHeading";
+  | "fontHeading"
+  | "autostart"
+  | "silentStart";
 
 export const SETTING_ROW_IDS: Record<SettingsFocusKey, string> = {
   fontSize: "setting-font-size",
@@ -23,6 +25,8 @@ export const SETTING_ROW_IDS: Record<SettingsFocusKey, string> = {
   accent: "setting-accent",
   fontUi: "setting-font-ui",
   fontHeading: "setting-font-heading",
+  autostart: "setting-autostart",
+  silentStart: "setting-silent-start",
 };
 
 /**
@@ -65,4 +69,6 @@ export const SETTING_FOCUS_LABELS: Record<SettingsFocusKey, string> = {
   accent: "强调色",
   fontUi: "界面字体",
   fontHeading: "标题字体",
+  autostart: "开机自启",
+  silentStart: "静默启动到托盘",
 };
