@@ -551,6 +551,13 @@ export function AssetVaultBrowserPage() {
         ) {
           return;
         }
+        // 视频控件聚焦时 ← → 是原生快退/快进，不要抢去切换上下一条。
+        if (
+          target instanceof HTMLMediaElement &&
+          (event.key === "ArrowLeft" || event.key === "ArrowRight")
+        ) {
+          return;
+        }
         if (event.key === " " || event.key === "Escape") {
           event.preventDefault();
           setPreviewId(null);
@@ -564,6 +571,12 @@ export function AssetVaultBrowserPage() {
         if (event.key === "ArrowLeft") {
           event.preventDefault();
           stepPreview(-1);
+          return;
+        }
+        if (event.key === "Delete" && previewAsset) {
+          event.preventDefault();
+          setPreviewId(null);
+          void handleTrash([previewAsset.id]);
           return;
         }
         if (
@@ -1941,6 +1954,10 @@ export function AssetVaultBrowserPage() {
         onClose={() => setPreviewId(null)}
         onOpenExternal={(asset) => void handleOpenFile(asset)}
         onReveal={(asset) => void handleReveal(asset)}
+        onTrash={(asset) => {
+          setPreviewId(null);
+          void handleTrash([asset.id]);
+        }}
         onPrev={() => stepPreview(-1)}
         onNext={() => stepPreview(1)}
       />

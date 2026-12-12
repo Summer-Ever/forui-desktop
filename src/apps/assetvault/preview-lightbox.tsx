@@ -27,6 +27,7 @@ import {
   FileWarning,
   FolderOpen,
   Loader2,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -109,6 +110,7 @@ export function PreviewLightbox({
   onClose,
   onOpenExternal,
   onReveal,
+  onTrash,
   onPrev,
   onNext,
 }: {
@@ -120,6 +122,8 @@ export function PreviewLightbox({
   onClose: () => void;
   onOpenExternal: (asset: Asset) => void;
   onReveal: (asset: Asset) => void;
+  /** 移到回收站（不弹确认，与列表 Delete 行为一致）。 */
+  onTrash: (asset: Asset) => void;
   onPrev: () => void;
   onNext: () => void;
 }) {
@@ -383,6 +387,15 @@ export function PreviewLightbox({
           >
             <ExternalLink className="size-3.5" />
             用系统程序打开
+          </Button>
+          <Button
+            variant="outline"
+            className="h-7 gap-1.5 px-2 text-xs text-destructive hover:text-destructive"
+            aria-label="移到回收站"
+            onClick={() => onTrash(asset)}
+          >
+            <Trash2 className="size-3.5" />
+            移到回收站
           </Button>
           <Button
             variant="ghost"
