@@ -35,6 +35,7 @@ export const route: PageMeta = {
   order: 30,
   desc: "运行日志的只读通知视图：未读追踪、级别筛选与页内清空",
   status: "keep",
+  edition: "suite",
 };
 
 const READ_KEY = "forui.notifications.read";

@@ -18,6 +18,7 @@ export const route: PageMeta = {
   order: 40,
   desc: "演示：跨页面、设置项与运行日志的全局搜索（正式入口是 Ctrl+K 命令面板）",
   status: "demo",
+  edition: "suite",
 };
 
 type ResultGroup = "页面" | "设置" | "日志";

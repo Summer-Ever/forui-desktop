@@ -1,0 +1,351 @@
+/**
+ * 桌面端能力的唯一出口（**待 lead 接 Rust**）。
+ *
+ * 源应用靠 Flutter 侧直接碰磁盘：`file_scanner.dart`（递归扫描 + 忽略规则）、
+ * `media_probe.dart`（尺寸/时长）、`thumbnail_service.dart`（缩略图落盘）、
+ * `folder_watcher.dart`（监听增量）、`file_ops.dart`（打开/定位）。
+ * Tauri 里这些必须是 Rust 命令，所以本文件：
+ *
+ * 1. 把每个能力定义成**一个**具体命令 + 具体入参/返回结构（下方 JSDoc 给签名的
+ *    Rust 侧形状），页面只调这里的函数，不直接 `invoke`；
+ * 2. 不在桌面宿主里（普通浏览器 / `vite dev`）时自动退回 mock，保证页面可跑；
+ * 3. 返回值一律「已归一化」的类型，页面不需要知道 Rust 的 serde 命名。
+ *
+ * 命令名与参数（Rust 侧用 `#[tauri::command]`，参数名 snake_case，
+ * Tauri 会自动把 JS 的 camelCase 转成 snake_case）：
+ *
+ * - `assetvault_pick_directory() -> Option<String>`
+ * - `assetvault_pick_files() -> Vec<String>`
+ * - `assetvault_scan_directory(root: String, recursive: bool, ignore: Vec<String>)
+ *    -> Vec<ScannedEntry>`
+ * - `assetvault_read_file_metadata(path: String) -> FileMetadata`
+ * - `assetvault_generate_thumbnail(asset_id: String, path: String, kind: String,
+ *    max_edge: u32) -> Option<ThumbnailMeta>`
+ * - `assetvault_watch_library(roots: Vec<String>, ignore: Vec<String>) -> u64`
+ * - `assetvault_unwatch_library(watch_id: u64) -> ()`
+ * - `assetvault_open_path(path: String) -> ()`
+ * - `assetvault_reveal_path(path: String) -> ()`
+ *
+ * 监听事件名：`assetvault://watch`，payload 为 `WatchEvent`（见下）。
+ */
+
+import { isTauriHost } from "@/lib/tauri-host";
+
+import { assetTypeOf, type AssetType } from "./types";
+
+/* ------------------------------------------------------------------ */
+/* 命令名表（页面与 lead 对齐用）                                      */
+/* ------------------------------------------------------------------ */
+
+export const ASSETVAULT_COMMANDS = {
+  pickDirectory: "assetvault_pick_directory",
+  pickFiles: "assetvault_pick_files",
+  scanDirectory: "assetvault_scan_directory",
+  readFileMetadata: "assetvault_read_file_metadata",
+  generateThumbnail: "assetvault_generate_thumbnail",
+  watchLibrary: "assetvault_watch_library",
+  unwatchLibrary: "assetvault_unwatch_library",
+  openPath: "assetvault_open_path",
+  revealPath: "assetvault_reveal_path",
+} as const;
+
+export const ASSETVAULT_WATCH_EVENT = "assetvault://watch";
+
+/** 宿主是否提供真实实现；false 时全部走 mock。 */
+export function bridgeAvailable(): boolean {
+  return isTauriHost();
+}
+
+/* ------------------------------------------------------------------ */
+/* 类型：与 Rust 结构体逐字段对应                                      */
+/* ------------------------------------------------------------------ */
+
+export interface ScanDirectoryArgs {
+  root: string;
+  recursive?: boolean;
+  /** 忽略规则：目录名 / 通配（`*.tmp`）。 */
+  ignore?: readonly string[];
+}
+
+export interface ScannedEntry {
+  path: string;
+  /** 文件名（含扩展名）。 */
+  name: string;
+  /** 字节；目录为 0。 */
+  size: number;
+  /** epoch ms。 */
+  modifiedAt: number;
+  isDirectory: boolean;
+}
+
+export interface FileMetadata {
+  path: string;
+  name: string;
+  size: number;
+  modifiedAt: number;
+  createdAt: number;
+  /** 图片/视频的像素尺寸；音频与文档为 null。 */
+  width: number | null;
+  height: number | null;
+  /** 音视频时长；其余为 null。 */
+  durationMs: number | null;
+  /** 由 Rust 侧 mime_guess 给出，如 `video/mp4`。 */
+  mime: string | null;
+}
+
+export interface ThumbnailRequest {
+  assetId: string;
+  path: string;
+  kind: AssetType;
+  /** 绝对路径的缩略图库根：结果落在 `<libraryRoot>/thumbs/<assetId>.webp`。 */
+  libraryRoot: string;
+  maxEdge?: number;
+}
+
+export interface ThumbnailMeta {
+  assetId: string;
+  /** 相对库根的缩略图路径，如 `thumbs/ast-0001.webp`。 */
+  path: string;
+  width: number;
+  height: number;
+  generatedAt: number;
+}
+
+export type WatchEvent =
+  | { kind: "added"; path: string }
+  | { kind: "modified"; path: string; size: number; modifiedAt: number }
+  | { kind: "removed"; path: string };
+
+export interface WatchArgs {
+  roots: readonly string[];
+  ignore: readonly string[];
+}
+
+export interface BridgeResult<T> {
+  data: T;
+  /** true 表示这是 mock 结果（页面上标注「演示数据」）。 */
+  mocked: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* invoke 薄封装                                                       */
+/* ------------------------------------------------------------------ */
+
+async function invoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const module = await import("@tauri-apps/api/core");
+  return module.invoke<T>(command, args);
+}
+
+/* ------------------------------------------------------------------ */
+/* 目录选择（源 `pickDirectory` / FilePicker）                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 选择目录。返回 null 表示用户取消。
+ * Rust：`assetvault_pick_directory() -> Option<String>`（rfd 或 tauri-plugin-dialog 的
+ * 目录选择器，取第一个结果）。
+ */
+export async function pickDirectory(): Promise<BridgeResult<string | null>> {
+  if (!bridgeAvailable()) {
+    return { data: null, mocked: true };
+  }
+  const data = await invoke<string | null>(
+    ASSETVAULT_COMMANDS.pickDirectory,
+  );
+  return { data: data ?? null, mocked: false };
+}
+
+/**
+ * 选择若干文件（导入页的「选择文件」）。
+ * Rust：`assetvault_pick_files() -> Vec<String>`（多选文件对话框，返回绝对路径）。
+ */
+export async function pickFiles(): Promise<BridgeResult<string[]>> {
+  if (!bridgeAvailable()) {
+    return { data: [], mocked: true };
+  }
+  const data = await invoke<string[] | null>(ASSETVAULT_COMMANDS.pickFiles);
+  return { data: Array.isArray(data) ? data : [], mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* 扫描目录（源 file_scanner.dart）                                     */
+/* ------------------------------------------------------------------ */
+
+const MOCK_SCAN_RESULT: readonly ScannedEntry[] = [
+  { path: "D:\\Assets\\BrandRefresh\\KeyVisual\\主视觉-v3.png", name: "主视觉-v3.png", size: 8_412_160, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\KeyVisual\\延展-横版.jpg", name: "延展-横版.jpg", size: 3_204_512, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Motion\\标识演绎.mp4", name: "标识演绎.mp4", size: 84_412_160, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Motion\\转场-测试.mov", name: "转场-测试.mov", size: 21_204_512, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Guideline\\色彩规范.pdf", name: "色彩规范.pdf", size: 1_204_512, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Guideline\\字体授权说明.docx", name: "字体授权说明.docx", size: 84_512, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Audio\\品牌音效.wav", name: "品牌音效.wav", size: 12_204_512, modifiedAt: 0, isDirectory: false },
+  { path: "D:\\Assets\\BrandRefresh\\Source\\工程备份.zip", name: "工程备份.zip", size: 210_204_512, modifiedAt: 0, isDirectory: false },
+];
+
+/**
+ * 递归扫描目录，返回可登记的文件条目（目录本身不进结果）。
+ * Rust 侧要求：符号链接不跟随、忽略规则大小写不敏感、深度上限 32。
+ */
+export async function scanDirectory(
+  args: ScanDirectoryArgs,
+): Promise<BridgeResult<ScannedEntry[]>> {
+  const now = Date.now();
+  if (!bridgeAvailable()) {
+    const root = args.root.replace(/[\\/]+$/, "");
+    return {
+      mocked: true,
+      data: MOCK_SCAN_RESULT.map((entry, index) => ({
+        ...entry,
+        path: entry.path.replace(/^D:\\Assets\\BrandRefresh/, root),
+        modifiedAt: now - (index + 1) * 36_00_000,
+      })),
+    };
+  }
+  const data = await invoke<ScannedEntry[]>(
+    ASSETVAULT_COMMANDS.scanDirectory,
+    {
+      root: args.root,
+      recursive: args.recursive ?? true,
+      ignore: [...(args.ignore ?? [])],
+    },
+  );
+  return { data, mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* 读文件元数据（源 media_probe.dart）                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 读取单个文件的元数据；文件不存在时抛错，调用方据此把资产标记为「丢失」。
+ */
+export async function readFileMetadata(
+  path: string,
+): Promise<BridgeResult<FileMetadata>> {
+  const now = Date.now();
+  if (!bridgeAvailable()) {
+    const name = path.split(/[\\/]/).pop() ?? path;
+    const type = assetTypeOf(path);
+    return {
+      mocked: true,
+      data: {
+        path,
+        name,
+        size: 1024 * (256 + (name.length * 31) % 8192),
+        modifiedAt: now,
+        createdAt: now,
+        width: type === "image" ? 1920 : type === "video" ? 1080 : null,
+        height: type === "image" ? 1080 : type === "video" ? 1920 : null,
+        durationMs: type === "video" ? 18_000 : type === "audio" ? 62_000 : null,
+        mime: null,
+      },
+    };
+  }
+  const data = await invoke<FileMetadata>(
+    ASSETVAULT_COMMANDS.readFileMetadata,
+    { path },
+  );
+  return { data, mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* 缩略图（源 thumbnail_service.dart）                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 生成/取回缩略图。返回 null 表示该类型不支持（audio/document/other 走图标占位）。
+ * Rust 侧要求：图片用 image crate 缩放到 maxEdge，视频取首秒帧，结果写入
+ * `<libraryRoot>/thumbs/<assetId>.webp`，返回相对路径。
+ */
+export async function generateThumbnail(
+  request: ThumbnailRequest,
+): Promise<BridgeResult<ThumbnailMeta | null>> {
+  if (!bridgeAvailable()) {
+    if (
+      request.kind === "document" ||
+      request.kind === "other" ||
+      request.kind === "audio"
+    ) {
+      return { data: null, mocked: true };
+    }
+    return {
+      mocked: true,
+      data: {
+        assetId: request.assetId,
+        path: `thumbs/${request.assetId}.webp`,
+        width: Math.min(request.maxEdge ?? 512, 512),
+        height: 288,
+        generatedAt: Date.now(),
+      },
+    };
+  }
+  const data = await invoke<ThumbnailMeta | null>(
+    ASSETVAULT_COMMANDS.generateThumbnail,
+    {
+      assetId: request.assetId,
+      path: request.path,
+      kind: request.kind,
+      libraryRoot: request.libraryRoot,
+      maxEdge: request.maxEdge ?? 512,
+    },
+  );
+  return { data: data ?? null, mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* 监听文件夹（源 folder_watcher.dart）                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 开始监听一组库根目录。
+ *
+ * 返回的 `stop()` 用于取消监听：桌面宿主内先 `assetvault_unwatch_library`，
+ * 再解绑事件监听；mock 环境下只解绑（没有真实事件源）。
+ */
+export async function watchLibrary(
+  args: WatchArgs,
+  onEvent: (event: WatchEvent) => void,
+): Promise<() => void> {
+  if (!bridgeAvailable()) {
+    return () => {
+      /* mock：没有事件源，返回空取消函数。 */
+    };
+  }
+  const [core, event] = await Promise.all([
+    import("@tauri-apps/api/core"),
+    import("@tauri-apps/api/event"),
+  ]);
+  const watchId = await core.invoke<number>(ASSETVAULT_COMMANDS.watchLibrary, {
+    roots: [...args.roots],
+    ignore: [...args.ignore],
+  });
+  const unlisten = await event.listen<WatchEvent>(
+    ASSETVAULT_WATCH_EVENT,
+    (payload) => onEvent(payload.payload),
+  );
+  return () => {
+    unlisten();
+    void core.invoke(ASSETVAULT_COMMANDS.unwatchLibrary, { watchId });
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件操作（源 file_ops.dart）                                         */
+/* ------------------------------------------------------------------ */
+
+/** 用系统默认程序打开文件。 */
+export async function openPath(path: string): Promise<boolean> {
+  if (!bridgeAvailable()) return false;
+  await invoke(ASSETVAULT_COMMANDS.openPath, { path });
+  return true;
+}
+
+/** 在资源管理器中定位文件。 */
+export async function revealPath(path: string): Promise<boolean> {
+  if (!bridgeAvailable()) return false;
+  await invoke(ASSETVAULT_COMMANDS.revealPath, { path });
+  return true;
+}

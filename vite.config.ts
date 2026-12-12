@@ -3,6 +3,23 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+// `scripts/build-web.mjs` sets this before spawning Vite. The alias below swaps
+// the page-module glob so the impose bundle never imports suite pages (and
+// vice versa), instead of only hiding them in the sidebar.
+const EDITION = process.env.VITE_EDITION === "impose" ? "impose" : "suite";
+const PAGE_MODULES_ALIAS =
+  EDITION === "impose"
+    ? [
+        {
+          find: "@/lib/page-modules",
+          replacement: path.resolve(
+            __dirname,
+            "./src/lib/page-modules.impose.ts",
+          ),
+        },
+      ]
+    : [];
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -17,9 +34,10 @@ export default defineConfig({
     ),
   },
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
-    },
+    alias: [
+      ...PAGE_MODULES_ALIAS,
+      { find: "@", replacement: path.resolve(__dirname, "./src") },
+    ],
   },
   // Tauri expects a fixed port and does not want Vite clearing the console.
   clearScreen: false,

@@ -1,0 +1,511 @@
+//! TunnelDeck 的 13 个 Tauri 命令。
+//!
+//! 契约见 `src/apps/tunneldeck/tauri-backend.ts`。`td_snapshot` 被前端每 2s 轮询，
+//! 因此这里只读两个 JSON + 日志尾部，探测结果在 `detect::DETECT_TTL` 内复用。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tauri::AppHandle;
+
+use super::detect;
+use super::logs;
+use super::process;
+use super::store::{self, ensure_loaded, DeckState};
+use super::types::{
+    CloudflaredStatus, DeleteTunnelOptions, RuntimeLogLine, TunnelDeckSettings, TunnelDraft,
+    TunnelInfo, TunnelRunState, TunnelSnapshot,
+};
+
+const READONLY_ERR: &str = "默认配置为只读，请在 cloudflared 目录中维护";
+
+async fn run_blocking<F, T>(job: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|err| format!("后台任务失败: {err}"))?
+}
+
+/// 应用退出时终止本进程拉起的 cloudflared，避免留下孤儿隧道进程。
+pub fn shutdown_all_processes() {
+    let Ok(mut state) = store::deck() else {
+        return;
+    };
+    let processes = std::mem::take(&mut state.processes);
+    for (_, entry) in processes {
+        let _ = process::terminate(entry.pid);
+    }
+    let mut changed = false;
+    for tunnel in &mut state.tunnels {
+        if tunnel.pid.is_some() || tunnel.state != TunnelRunState::Stopped {
+            tunnel.state = TunnelRunState::Stopped;
+            tunnel.pid = None;
+            tunnel.started_at = None;
+            tunnel.remote_connections = 0;
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = store::save_tunnels(&state);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 快照
+// ---------------------------------------------------------------------------
+
+fn snapshot_impl(app: &AppHandle, state: &mut DeckState) -> Result<TunnelSnapshot, String> {
+    ensure_loaded(state)?;
+    reconcile(state);
+    refresh_remote_connections(state);
+    let settings = store::clamp_settings(state.settings.clone());
+    Ok(TunnelSnapshot {
+        cloudflared: detect::cached_status(app, state),
+        tunnels: state.tunnels.clone(),
+        settings,
+    })
+}
+
+/// 把已退出的 cloudflared 标回 stopped（进程句柄来自本进程的 spawn）。
+fn reconcile(state: &mut DeckState) {
+    let ids: Vec<String> = state
+        .processes
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        let mut exit: Option<Option<i32>> = None;
+        if let Some(proc) = state.processes.get_mut(&id) {
+            match proc.child.try_wait() {
+                Ok(Some(status)) => exit = Some(status.code()),
+                Ok(None) => {}
+                Err(_) => exit = Some(None),
+            }
+        }
+        if let Some(code) = exit {
+            state.processes.remove(&id);
+            if let Some(tunnel) = state.tunnels.iter_mut().find(|t| t.id == id) {
+                tunnel.state = TunnelRunState::Stopped;
+                tunnel.pid = None;
+                tunnel.started_at = None;
+                tunnel.remote_connections = 0;
+                tunnel.last_error = Some(match code {
+                    Some(code) => format!("cloudflared 进程已退出（退出码 {code}）"),
+                    None => "cloudflared 进程已退出".to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// 只读日志尾部 64KB 统计已注册连接数，避免整文件扫描。
+fn refresh_remote_connections(state: &mut DeckState) {
+    for tunnel in &mut state.tunnels {
+        if tunnel.state != TunnelRunState::Running {
+            continue;
+        }
+        if let Some(count) = count_registered_connections(Path::new(&tunnel.log_path)) {
+            tunnel.remote_connections = count as u32;
+        }
+    }
+}
+
+fn count_registered_connections(path: &Path) -> Option<usize> {
+    let meta = fs::metadata(path).ok()?;
+    let len = meta.len();
+    if len == 0 {
+        return Some(0);
+    }
+    let read_len = len.min(64 * 1024);
+    let mut file = fs::File::open(path).ok()?;
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(len - read_len)).ok()?;
+    let mut buffer = Vec::with_capacity(read_len as usize + 1);
+    file.read_to_end(&mut buffer).ok()?;
+    let text = String::from_utf8_lossy(&buffer);
+    Some(
+        text.lines()
+            .filter(|line| line.contains("Registered tunnel connection"))
+            .count(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 命令
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn td_snapshot(app: AppHandle) -> Result<TunnelSnapshot, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        snapshot_impl(&app, &mut state)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_start_tunnel(app: AppHandle, id: String) -> Result<TunnelInfo, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        start_impl(&app, &mut state, &id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_stop_tunnel(id: String) -> Result<TunnelInfo, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        stop_impl(&mut state, &id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_create_tunnel(draft: TunnelDraft) -> Result<TunnelInfo, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        create_impl(&mut state, draft)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_update_tunnel(
+    app: AppHandle,
+    id: String,
+    draft: TunnelDraft,
+) -> Result<TunnelInfo, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        update_impl(&app, &mut state, &id, draft)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_delete_tunnel(
+    id: String,
+    options: DeleteTunnelOptions,
+) -> Result<(), String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        delete_impl(&mut state, &id, options)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_set_auto_start(id: String, enabled: bool) -> Result<TunnelInfo, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        if !state.tunnels[index].managed {
+            return Err("默认配置不支持开机自启".to_string());
+        }
+        state.tunnels[index].auto_start = enabled;
+        let tunnel = state.tunnels[index].clone();
+        store::save_tunnels(&state)?;
+        Ok(tunnel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_read_log(
+    id: String,
+    limit: Option<usize>,
+) -> Result<Vec<RuntimeLogLine>, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        let path = PathBuf::from(&state.tunnels[index].log_path);
+        logs::read_tail(&path, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_clear_log(id: String) -> Result<(), String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        let path = PathBuf::from(&state.tunnels[index].log_path);
+        logs::clear(&path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_detect_cloudflared(app: AppHandle) -> Result<CloudflaredStatus, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        Ok(detect::cached_status(&app, &mut state))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_set_cloudflared_path(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<CloudflaredStatus, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        state.settings.cloudflared_path = path.unwrap_or_default().trim().to_string();
+        state.settings = store::clamp_settings(state.settings.clone());
+        store::save_settings(&state)?;
+        state.detect_cache = None;
+        Ok(detect::cached_status(&app, &mut state))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn td_login_cloudflare() -> Result<CloudflaredStatus, String> {
+    Err("尚未实现：申请浏览器 OAuth 登录（请先在终端执行 cloudflared tunnel login）".to_string())
+}
+
+#[tauri::command]
+pub async fn td_save_settings(settings: TunnelDeckSettings) -> Result<TunnelDeckSettings, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        state.settings = store::clamp_settings(settings);
+        state.detect_cache = None;
+        store::save_settings(&state)?;
+        Ok(state.settings.clone())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// 内部实现
+// ---------------------------------------------------------------------------
+
+fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
+    ensure_loaded(state)?;
+    reconcile(state);
+    let index = store::find_tunnel(&state.tunnels, id)?;
+    if !state.tunnels[index].managed {
+        return Err(READONLY_ERR.to_string());
+    }
+    // 与 mock 语义一致：已在运行/启动中时幂等返回，不报错。
+    if matches!(
+        state.tunnels[index].state,
+        TunnelRunState::Running | TunnelRunState::Starting
+    ) {
+        return Ok(state.tunnels[index].clone());
+    }
+    let status = detect::cached_status(app, state);
+    let Some(exe) = status
+        .path
+        .clone()
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    else {
+        return Err("未找到可用的 cloudflared，请先在设置中指定路径".to_string());
+    };
+    let mut config = PathBuf::from(store::expand_env(&state.tunnels[index].config_path));
+    if !config.is_file() {
+        // managed 隧道首次启动前生成默认 ingress 配置（config_path 由 tunnel 自身决定）。
+        store::write_config(&state.paths, &state.tunnels[index])?;
+        config = PathBuf::from(store::expand_env(&state.tunnels[index].config_path));
+    }
+    let log_path = PathBuf::from(&state.tunnels[index].log_path);
+    state.tunnels[index].state = TunnelRunState::Starting;
+    state.tunnels[index].last_error = None;
+
+    match process::spawn_cloudflared(&exe, &config, &log_path) {
+        Ok(spawned) => {
+            let spawned_pid = spawned.pid;
+            state.processes.insert(
+                id.to_string(),
+                super::store::ManagedProcess {
+                    pid: spawned_pid,
+                    child: spawned.child,
+                },
+            );
+            let tunnel = &mut state.tunnels[index];
+            tunnel.pid = Some(spawned_pid);
+            tunnel.started_at = Some(store::iso_now());
+            tunnel.state = TunnelRunState::Running;
+            tunnel.remote_connections = 0;
+            let tunnel = tunnel.clone();
+            store::save_tunnels(state)?;
+            Ok(tunnel)
+        }
+        Err(err) => {
+            state.tunnels[index].state = TunnelRunState::Error;
+            state.tunnels[index].last_error = Some(err.clone());
+            store::save_tunnels(state)?;
+            Err(err)
+        }
+    }
+}
+
+fn stop_impl(state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
+    ensure_loaded(state)?;
+    let index = store::find_tunnel(&state.tunnels, id)?;
+    if !state.tunnels[index].managed {
+        return Err(READONLY_ERR.to_string());
+    }
+    let pid = state.tunnels[index]
+        .pid
+        .or_else(|| state.processes.get(id).map(|proc| proc.pid));
+    let Some(pid) = pid else {
+        // 与 mock 语义一致：未运行时 stop 幂等；starting/error/running 但无 PID 时直接归位。
+        let tunnel = &mut state.tunnels[index];
+        if tunnel.state != TunnelRunState::Stopped && tunnel.state != TunnelRunState::Stopping {
+            tunnel.state = TunnelRunState::Stopped;
+        }
+        tunnel.pid = None;
+        tunnel.started_at = None;
+        tunnel.remote_connections = 0;
+        let tunnel = tunnel.clone();
+        store::save_tunnels(state)?;
+        return Ok(tunnel);
+    };
+    state.tunnels[index].state = TunnelRunState::Stopping;
+    state.processes.remove(id);
+    let gone = process::terminate(pid)?;
+    let tunnel = &mut state.tunnels[index];
+    tunnel.pid = None;
+    tunnel.started_at = None;
+    tunnel.remote_connections = 0;
+    if gone {
+        tunnel.state = TunnelRunState::Stopped;
+        tunnel.last_error = None;
+    } else {
+        tunnel.state = TunnelRunState::Error;
+        tunnel.last_error = Some(format!("无法结束 cloudflared 进程（PID {pid}）"));
+    }
+    let tunnel = tunnel.clone();
+    store::save_tunnels(state)?;
+    Ok(tunnel)
+}
+
+fn create_impl(state: &mut DeckState, draft: TunnelDraft) -> Result<TunnelInfo, String> {
+    ensure_loaded(state)?;
+    let name = store::validate_tunnel_name(&draft.name)?;
+    let routes = store::draft_routes(&draft)?;
+    // 与 mock 一致：隧道名大小写不敏感去重。
+    if state
+        .tunnels
+        .iter()
+        .any(|tunnel| tunnel.name.eq_ignore_ascii_case(&name))
+    {
+        return Err(format!("隧道名「{name}」已存在"));
+    }
+    let id = store::new_id("td");
+    let uuid = store::new_uuid();
+    let config_path = state
+        .paths
+        .tunnels_dir()
+        .join(format!("{}.yml", store::sanitize_file_name(&id)))
+        .to_string_lossy()
+        .to_string();
+    let log_path = state
+        .paths
+        .log_file(&format!("{}-{}", store::sanitize_file_name(&name), &id[..8.min(id.len())]))
+        .to_string_lossy()
+        .to_string();
+    let mut tunnel = TunnelInfo {
+        id: id.clone(),
+        name: name.clone(),
+        uuid: uuid.clone(),
+        managed: true,
+        config_path: config_path.clone(),
+        credentials_file: Some(format!("%APPDATA%\\cloudflared\\{uuid}.json")),
+        routes,
+        auto_start: draft.auto_start,
+        started_at: None,
+        last_error: None,
+        pid: None,
+        remote_connections: 0,
+        state: TunnelRunState::Stopped,
+        created_at: store::iso_now(),
+        log_path: log_path.clone(),
+    };
+    // 先落 YAML，前端「开始」按钮才能拿到可用的 --config。
+    store::write_config(&state.paths, &tunnel)?;
+    tunnel.config_path = config_path;
+    state.tunnels.push(tunnel.clone());
+    store::save_tunnels(state)?;
+    Ok(tunnel)
+}
+
+fn update_impl(
+    app: &AppHandle,
+    state: &mut DeckState,
+    id: &str,
+    draft: TunnelDraft,
+) -> Result<TunnelInfo, String> {
+    ensure_loaded(state)?;
+    reconcile(state);
+    let index = store::find_tunnel(&state.tunnels, id)?;
+    if !state.tunnels[index].managed {
+        return Err(READONLY_ERR.to_string());
+    }
+    let name = store::validate_tunnel_name(&draft.name)?;
+    let routes = store::draft_routes(&draft)?;
+    if state
+        .tunnels
+        .iter()
+        .any(|other| other.id != id && other.name.eq_ignore_ascii_case(&name))
+    {
+        return Err(format!("隧道名「{name}」已存在"));
+    }
+    let was_running = state.tunnels[index].state == TunnelRunState::Running;
+    if was_running {
+        if let Some(pid) = state.tunnels[index].pid {
+            let _ = process::terminate(pid);
+        }
+        state.processes.remove(id);
+    }
+    let mut tunnel = state.tunnels[index].clone();
+    tunnel.name = name;
+    tunnel.routes = routes;
+    tunnel.auto_start = draft.auto_start;
+    tunnel.state = TunnelRunState::Stopped;
+    tunnel.pid = None;
+    tunnel.started_at = None;
+    tunnel.remote_connections = 0;
+    // 先改内存副本再落 YAML，避免同时可变借 state.tunnels 与不可变借 state.paths。
+    store::write_config(&state.paths, &tunnel)?;
+    state.tunnels[index] = tunnel.clone();
+    store::save_tunnels(state)?;
+    if was_running {
+        // 与 mock 一致：运行中修改配置后立即重启。
+        return start_impl(app, state, id);
+    }
+    Ok(tunnel)
+}
+
+fn delete_impl(
+    state: &mut DeckState,
+    id: &str,
+    _options: DeleteTunnelOptions,
+) -> Result<(), String> {
+    ensure_loaded(state)?;
+    reconcile(state);
+    let index = store::find_tunnel(&state.tunnels, id)?;
+    if !state.tunnels[index].managed {
+        return Err("默认配置为只读，不能删除".to_string());
+    }
+    if let Some(pid) = state.tunnels[index].pid {
+        let _ = process::terminate(pid);
+    }
+    state.processes.remove(id);
+    state.tunnels.remove(index);
+    store::save_tunnels(state)?;
+    Ok(())
+}

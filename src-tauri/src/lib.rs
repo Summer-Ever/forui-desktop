@@ -9,6 +9,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
+mod assetvault;
+mod tunneldeck;
+
 // 窗口生命周期约定：关闭主窗口 = 隐藏到托盘（CloseRequested 中 prevent_close + hide），
 // 进程继续常驻；只有托盘菜单「退出」会把 QUITTING 置 true 后 app.exit(0)。
 // 若将来移除托盘，需要改回“关闭最后一个窗口即进程退出”的 Tauri 默认行为。
@@ -356,7 +359,12 @@ fn schedule_window_state_save() {
 // 与 window-state.json 分开存放，互不影响。所有写盘失败只 eprintln!，不 panic。
 
 const AUTOSTART_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const AUTOSTART_VALUE_NAME: &str = "Forui Desktop";
+
+/// Run-value name is derived from `productName` so Forui Desktop and
+/// Forui Impose keep independent autostart entries.
+fn autostart_value_name(app: &AppHandle) -> String {
+  app.package_info().name.clone()
+}
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct AppSettings {
@@ -427,25 +435,27 @@ fn save_app_settings(app: &AppHandle, settings: AppSettings) {
   }
 }
 
-/// 实时读注册表：Run 键下存在值名 "Forui Desktop" 即视为已开启自启。
-fn autostart_enabled() -> bool {
+/// 实时读注册表：Run 键下存在以当前产品名命名的值即视为已开启自启。
+fn autostart_enabled(app: &AppHandle) -> bool {
+  let value_name = autostart_value_name(app);
   std::process::Command::new("reg")
-    .args(["query", AUTOSTART_RUN_KEY, "/v", AUTOSTART_VALUE_NAME])
+    .args(["query", AUTOSTART_RUN_KEY, "/v", &value_name])
     .output()
     .map(|out| out.status.success())
     .unwrap_or(false)
 }
 
 /// 写/删注册表自启项。debug 构建拒绝写入，避免把 target\debug\forui_tauri.exe 塞进用户注册表。
-fn set_autostart_reg(enabled: bool) -> Result<(), String> {
+fn set_autostart_reg(app: &AppHandle, enabled: bool) -> Result<(), String> {
+  let value_name = autostart_value_name(app);
   #[cfg(debug_assertions)]
   {
-    let _ = enabled;
+    let _ = (app, enabled, value_name);
     return Err("开发模式不支持开机自启（请用 release 安装包验证）".to_string());
   }
   #[cfg(not(debug_assertions))]
   {
-    if !enabled && !autostart_enabled() {
+    if !enabled && !autostart_enabled(app) {
       return Ok(()); // 已经不存在，删除视为成功
     }
     let exe = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
@@ -457,7 +467,7 @@ fn set_autostart_reg(enabled: bool) -> Result<(), String> {
           "add",
           AUTOSTART_RUN_KEY,
           "/v",
-          AUTOSTART_VALUE_NAME,
+          &value_name,
           "/t",
           "REG_SZ",
           "/d",
@@ -467,7 +477,7 @@ fn set_autostart_reg(enabled: bool) -> Result<(), String> {
         .output()
     } else {
       std::process::Command::new("reg")
-        .args(["delete", AUTOSTART_RUN_KEY, "/v", AUTOSTART_VALUE_NAME, "/f"])
+        .args(["delete", AUTOSTART_RUN_KEY, "/v", &value_name, "/f"])
         .output()
     };
     match output {
@@ -486,18 +496,18 @@ fn set_autostart_reg(enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn settings_get(app: AppHandle) -> SettingsSnapshot {
   SettingsSnapshot {
-    autostart: autostart_enabled(),
+    autostart: autostart_enabled(&app),
     silent_start: read_app_settings(&app).silent_start,
   }
 }
 
 #[tauri::command]
 fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot, String> {
-  set_autostart_reg(enabled)?;
+  set_autostart_reg(&app, enabled)?;
   let settings = read_app_settings(&app);
   save_app_settings(&app, settings);
   Ok(SettingsSnapshot {
-    autostart: autostart_enabled(),
+    autostart: autostart_enabled(&app),
     silent_start: settings.silent_start,
   })
 }
@@ -508,7 +518,7 @@ fn settings_set_silent(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot
   settings.silent_start = enabled;
   save_app_settings(&app, settings);
   Ok(SettingsSnapshot {
-    autostart: autostart_enabled(),
+    autostart: autostart_enabled(&app),
     silent_start: settings.silent_start,
   })
 }
@@ -543,7 +553,7 @@ fn setup_tray(app: &tauri::App) {
 
   let tray = TrayIconBuilder::with_id("main-tray")
     .icon(icon)
-    .tooltip("Forui Desktop")
+    .tooltip(app.package_info().name.clone())
     .menu(&menu)
     .show_menu_on_left_click(false)
     .on_menu_event(|app, event| match event.id.as_ref() {
@@ -599,7 +609,30 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       settings_get,
       settings_set_autostart,
-      settings_set_silent
+      settings_set_silent,
+      assetvault::pick::assetvault_pick_directory,
+      assetvault::pick::assetvault_pick_files,
+      assetvault::scan::assetvault_scan_directory,
+      assetvault::meta::assetvault_read_file_metadata,
+      assetvault::thumb::assetvault_generate_thumbnail,
+      assetvault::watch::assetvault_watch_library,
+      assetvault::watch::assetvault_unwatch_library,
+      assetvault::ops::assetvault_open_path,
+      assetvault::ops::assetvault_reveal_path,
+      // TunnelDeck（13 个命令；契约见 src/apps/tunneldeck/tauri-backend.ts）
+      tunneldeck::commands::td_snapshot,
+      tunneldeck::commands::td_start_tunnel,
+      tunneldeck::commands::td_stop_tunnel,
+      tunneldeck::commands::td_create_tunnel,
+      tunneldeck::commands::td_update_tunnel,
+      tunneldeck::commands::td_delete_tunnel,
+      tunneldeck::commands::td_set_auto_start,
+      tunneldeck::commands::td_read_log,
+      tunneldeck::commands::td_clear_log,
+      tunneldeck::commands::td_detect_cloudflared,
+      tunneldeck::commands::td_set_cloudflared_path,
+      tunneldeck::commands::td_login_cloudflare,
+      tunneldeck::commands::td_save_settings
     ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。
     // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。
@@ -656,6 +689,12 @@ pub fn run() {
 
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while building tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|_app, event| {
+      // 进程退出前收尾：杀掉由本进程拉起的 cloudflared 子进程，避免孤儿隧道。
+      if let tauri::RunEvent::Exit = event {
+        tunneldeck::commands::shutdown_all_processes();
+      }
+    });
 }

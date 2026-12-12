@@ -17,6 +17,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { EDITION, type Edition } from "./edition";
+import pageModules from "@/lib/page-modules";
+
 /**
  * Auto-registration contract for pages.
  *
@@ -33,7 +36,7 @@ import {
 export type PageStatus = "core" | "keep" | "demo";
 
 /** Sidebar section. Groups render in this order, with 12px between them. */
-export type PageGroup = "主导航" | "工具" | "示例";
+export type PageGroup = "主导航" | "工具" | "应用" | "示例";
 
 export interface PageMeta {
   /** Route slug, e.g. "/data-table" — stored without the leading `#`. */
@@ -48,6 +51,12 @@ export interface PageMeta {
   /** One line: what the page is for and when to use it. */
   desc: string;
   status: PageStatus;
+  /**
+   * Which application ships this page. Omitted means both (settings / about).
+   * The value is enforced twice: the build-time page glob excludes the other
+   * edition's files, and `pagesForEdition()` filters the registry again.
+   */
+  edition?: "suite" | "impose";
 }
 
 export interface PageModule {
@@ -55,7 +64,7 @@ export interface PageModule {
   default?: React.ComponentType<Record<string, never>>;
 }
 
-export const PAGE_GROUP_ORDER: PageGroup[] = ["主导航", "工具", "示例"];
+export const PAGE_GROUP_ORDER: PageGroup[] = ["主导航", "工具", "应用", "示例"];
 
 /** Explicit icon map: the glob cannot resolve dynamic lucide imports. */
 const ICONS: Record<string, LucideIcon> = {
@@ -79,9 +88,7 @@ export function pageIcon(name: string): LucideIcon {
   return ICONS[name] ?? Box;
 }
 
-const modules = import.meta.glob("/src/pages/*-page.tsx", {
-  eager: true,
-}) as Record<string, PageModule>;
+const modules = pageModules;
 
 export interface RegisteredPage extends PageMeta {
   /** Component to render for this route. */
@@ -109,7 +116,7 @@ function resolveComponent(mod: PageModule): PageModule["default"] | undefined {
   return named?.[1] as PageModule["default"] | undefined;
 }
 
-export const PAGES: RegisteredPage[] = Object.entries(modules)
+const ALL_PAGES: RegisteredPage[] = Object.entries(modules)
   .map(([, mod]) => ({ mod, component: resolveComponent(mod) }))
   .filter(
     (entry): entry is { mod: PageModule; component: NonNullable<PageModule["default"]> } =>
@@ -126,10 +133,32 @@ export const PAGES: RegisteredPage[] = Object.entries(modules)
       a.title.localeCompare(b.title),
   );
 
+/**
+ * Pages shipped by one edition.
+ *
+ * A page without `edition` is shared by both applications (settings / about).
+ * The build-time glob already drops the other edition's files; this filter is
+ * the second line of defence and keeps the registry honest in tests.
+ */
+export function pagesForEdition(edition: Edition = EDITION): RegisteredPage[] {
+  return ALL_PAGES.filter(
+    (page) => !page.edition || page.edition === edition,
+  );
+}
+
+/** Every page of the current build, sorted by group then order. */
+export const PAGES: RegisteredPage[] = pagesForEdition();
+
 export const PAGE_PATHS = PAGES.map((page) => page.path);
 
-/** First registered page — the fallback for an unknown hash. */
-export const DEFAULT_PAGE_PATH = PAGES[0]?.path ?? "/overview";
+/** Landing page for an empty/unknown hash, per edition. */
+const PREFERRED_PAGE_PATH =
+  EDITION === "impose" ? "/impose-import" : "/overview";
+export const DEFAULT_PAGE_PATH = PAGES.some(
+  (page) => page.path === PREFERRED_PAGE_PATH,
+)
+  ? PREFERRED_PAGE_PATH
+  : (PAGES[0]?.path ?? PREFERRED_PAGE_PATH);
 
 export function findPage(path: string): RegisteredPage | undefined {
   return PAGES.find((page) => page.path === path);

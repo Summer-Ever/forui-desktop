@@ -1,0 +1,58 @@
+/**
+ * Tauri 后端的 invoke 封装。
+ *
+ * 命令名与参数就是 Rust 侧需要实现的契约（见交付报告）：
+ *   td_snapshot
+ *   td_start_tunnel        { id }
+ *   td_stop_tunnel         { id }
+ *   td_create_tunnel       { draft }
+ *   td_update_tunnel       { id, draft }
+ *   td_delete_tunnel       { id, options }
+ *   td_set_auto_start      { id, enabled }
+ *   td_read_log            { id, limit }
+ *   td_clear_log           { id }
+ *   td_detect_cloudflared
+ *   td_set_cloudflared_path { path }   // path: string | null
+ *   td_login_cloudflare
+ *   td_save_settings       { settings }
+ *
+ * Tauri 2 会把 camelCase 的 JS 参数映射到 snake_case 的 Rust 参数。
+ */
+import { invoke } from "@tauri-apps/api/core";
+
+import type { TunnelDeckBackend, DeleteTunnelOptions } from "./backend";
+import type {
+  CloudflaredStatus,
+  RuntimeLogLine,
+  TunnelDeckSettings,
+  TunnelDraft,
+  TunnelInfo,
+  TunnelSnapshot,
+} from "./types";
+
+export function createTauriBackend(): TunnelDeckBackend {
+  return {
+    snapshot: () => invoke<TunnelSnapshot>("td_snapshot"),
+    startTunnel: (id) => invoke<void>("td_start_tunnel", { id }),
+    stopTunnel: (id) => invoke<void>("td_stop_tunnel", { id }),
+    createTunnel: (draft: TunnelDraft) =>
+      invoke<TunnelInfo>("td_create_tunnel", { draft }),
+    updateTunnel: (id: string, draft: TunnelDraft) =>
+      invoke<TunnelInfo>("td_update_tunnel", { id, draft }),
+    deleteTunnel: (id: string, options: DeleteTunnelOptions) =>
+      invoke<void>("td_delete_tunnel", { id, options }),
+    setAutoStart: (id: string, enabled: boolean) =>
+      invoke<void>("td_set_auto_start", { id, enabled }),
+    readLog: (id: string, limit: number) =>
+      invoke<RuntimeLogLine[]>("td_read_log", { id, limit }),
+    clearLog: (id: string) => invoke<void>("td_clear_log", { id }),
+    detectCloudflared: () =>
+      invoke<CloudflaredStatus>("td_detect_cloudflared"),
+    setCloudflaredPath: (path: string | null) =>
+      invoke<CloudflaredStatus>("td_set_cloudflared_path", { path }),
+    loginCloudflare: () =>
+      invoke<CloudflaredStatus>("td_login_cloudflare"),
+    saveSettings: (settings: TunnelDeckSettings) =>
+      invoke<void>("td_save_settings", { settings }),
+  };
+}

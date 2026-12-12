@@ -1,0 +1,748 @@
+import * as React from "react";
+import {
+  CircleAlert,
+  CircleCheck,
+  Info,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  ScrollText,
+  Square,
+  Trash2,
+} from "lucide-react";
+
+import { BulkBar } from "@/components/data-table/bulk-bar";
+import { DataTable } from "@/components/data-table/data-table";
+import { TableToolbar } from "@/components/data-table/table-toolbar";
+import type {
+  DataTableColumn,
+  SortState,
+} from "@/components/data-table/types";
+import { SectionHeader } from "@/components/section-header";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { SegmentedControl } from "@/components/ui/segmented";
+import { Switch } from "@/components/ui/switch";
+import { hashForRoute } from "@/lib/navigation";
+import { notify } from "@/lib/notify";
+
+import {
+  formatUptime,
+  routeEndpoint,
+  shortUuid,
+} from "@/apps/tunneldeck/format";
+import {
+  saveActiveTunnelId,
+  saveEditingTunnelId,
+  saveLogTunnelId,
+} from "@/apps/tunneldeck/persistence";
+import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
+import {
+  RUN_STATE_LABEL,
+  type TunnelInfo,
+  type TunnelRunState,
+} from "@/apps/tunneldeck/types";
+
+type RunFilter = "all" | "running" | "stopped" | "error";
+
+const FILTER_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "running", label: "运行中" },
+  { value: "stopped", label: "已停止" },
+  { value: "error", label: "异常" },
+] as const;
+
+function isActive(state: TunnelRunState): boolean {
+  return state === "running" || state === "starting";
+}
+
+function runBadge(state: TunnelRunState): React.ReactNode {
+  if (state === "running") {
+    return (
+      <Badge variant="secondary" className="gap-1.5">
+        <span
+          aria-hidden="true"
+          className="size-1.5 rounded-full bg-primary"
+        />
+        {RUN_STATE_LABEL[state]}
+      </Badge>
+    );
+  }
+  if (state === "error") {
+    return <Badge variant="destructive">{RUN_STATE_LABEL[state]}</Badge>;
+  }
+  if (state === "starting" || state === "stopping") {
+    return (
+      <Badge variant="outline" className="gap-1.5 text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className="size-1.5 animate-pulse rounded-full bg-muted-foreground"
+        />
+        {RUN_STATE_LABEL[state]}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-muted-foreground">
+      {RUN_STATE_LABEL[state]}
+    </Badge>
+  );
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export const route = {
+  path: "/tunneldeck/tunnels",
+  title: "TunnelDeck",
+  icon: "Boxes",
+  group: "应用",
+  order: 10,
+  desc: "本地优先的 Cloudflare Tunnel 管理：状态、启动/停止、自启与批量操作。",
+  status: "keep",
+  edition: "suite",
+} as const;
+
+export const title = route.title;
+export const group = route.group;
+export const icon = route.icon;
+
+export default function TunnelDeckTunnelsPage() {
+  const deck = useTunnelDeck();
+  const [query, setQuery] = React.useState("");
+  const [filter, setFilter] = React.useState<RunFilter>("all");
+  const [sort, setSort] = React.useState<SortState | null>(null);
+  const [selected, setSelected] = React.useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const [confirm, setConfirm] = React.useState<{
+    ids: string[];
+    removeRemote: boolean;
+  } | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+
+  const tunnels = deck.tunnels;
+
+  React.useEffect(() => {
+    const existing = new Set(deck.tunnels.map((tunnel) => tunnel.id));
+    setSelected((previous) => {
+      const next = new Set(
+        Array.from(previous).filter((id) => existing.has(id)),
+      );
+      return next.size === previous.size ? previous : next;
+    });
+  }, [deck.tunnels]);
+
+  const rows = React.useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const filtered = tunnels.filter((tunnel) => {
+      if (filter === "running" && !isActive(tunnel.state)) return false;
+      if (
+        filter === "stopped" &&
+        tunnel.state !== "stopped" &&
+        tunnel.state !== "stopping"
+      ) {
+        return false;
+      }
+      if (filter === "error" && tunnel.state !== "error") return false;
+      if (!needle) return true;
+      return (
+        tunnel.name.toLowerCase().includes(needle) ||
+        tunnel.uuid.toLowerCase().includes(needle) ||
+        tunnel.routes.some(
+          (item) =>
+            item.hostname.toLowerCase().includes(needle) ||
+            item.service.toLowerCase().includes(needle),
+        )
+      );
+    });
+    if (!sort) return filtered;
+    const direction = sort.direction === "asc" ? 1 : -1;
+    return [...filtered].sort((left, right) => {
+      if (sort.key === "name") {
+        return left.name.localeCompare(right.name) * direction;
+      }
+      if (sort.key === "state") {
+        return left.state.localeCompare(right.state) * direction;
+      }
+      if (sort.key === "routes") {
+        return (left.routes.length - right.routes.length) * direction;
+      }
+      return 0;
+    });
+  }, [tunnels, query, filter, sort]);
+
+  const runningCount = tunnels.filter((tunnel) => isActive(tunnel.state)).length;
+  const errorCount = tunnels.filter((tunnel) => tunnel.state === "error").length;
+  const routeCount = tunnels.reduce(
+    (total, tunnel) => total + tunnel.routes.length,
+    0,
+  );
+
+  const allSelected =
+    rows.length > 0 && rows.every((tunnel) => selected.has(tunnel.id));
+  const someSelected =
+    !allSelected && rows.some((tunnel) => selected.has(tunnel.id));
+
+  function toggleRow(key: string): void {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleAll(checked: boolean): void {
+    setSelected(checked ? new Set(rows.map((tunnel) => tunnel.id)) : new Set());
+  }
+
+  async function run(
+    task: Promise<void>,
+    success: string,
+    failure = "操作失败",
+  ): Promise<void> {
+    try {
+      await task;
+      notify({ title: success });
+    } catch (error) {
+      notify({
+        title: failure,
+        description: errorText(error),
+        destructive: true,
+      });
+    }
+  }
+
+  function goDetail(id: string): void {
+    saveActiveTunnelId(id);
+    window.location.hash = hashForRoute("/tunneldeck/tunnel");
+  }
+
+  function goLogs(id: string): void {
+    saveLogTunnelId(id);
+    window.location.hash = hashForRoute("/tunneldeck/logs");
+  }
+
+  function goEdit(id: string): void {
+    saveEditingTunnelId(id);
+    window.location.hash = hashForRoute("/tunneldeck/new");
+  }
+
+  function goCreate(): void {
+    saveEditingTunnelId(null);
+    window.location.hash = hashForRoute("/tunneldeck/new");
+  }
+
+  async function bulkToggle(targetState: "start" | "stop"): Promise<void> {
+    const picked = tunnels.filter((tunnel) => selected.has(tunnel.id));
+    const eligible = picked.filter((tunnel) =>
+      targetState === "start"
+        ? tunnel.state === "stopped" || tunnel.state === "error"
+        : isActive(tunnel.state),
+    );
+    if (eligible.length === 0) {
+      notify({ title: "选中的隧道当前不需要这个操作" });
+      return;
+    }
+    try {
+      for (const tunnel of eligible) {
+        if (targetState === "start") await tunnelDeckActions.start(tunnel.id);
+        else await tunnelDeckActions.stop(tunnel.id);
+      }
+      notify({
+        title:
+          targetState === "start"
+            ? `已启动 ${eligible.length} 个隧道`
+            : `已停止 ${eligible.length} 个隧道`,
+      });
+    } catch (error) {
+      notify({
+        title: "批量操作失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    }
+  }
+
+  function requestDelete(ids: string[]): void {
+    if (ids.length === 0) return;
+    setConfirm({ ids, removeRemote: false });
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (!confirm) return;
+    setDeleting(true);
+    try {
+      await tunnelDeckActions.remove(confirm.ids, {
+        removeRemote: confirm.removeRemote,
+      });
+      notify({ title: `已删除 ${confirm.ids.length} 个隧道` });
+      setConfirm(null);
+      setSelected(new Set());
+    } catch (error) {
+      notify({
+        title: "删除失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const columns: DataTableColumn<TunnelInfo>[] = [
+    {
+      key: "name",
+      header: "隧道",
+      width: 260,
+      sortValue: (tunnel) => tunnel.name,
+      cell: (tunnel) => (
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate font-medium text-foreground">
+              {tunnel.name}
+            </span>
+            {tunnel.managed ? null : (
+              <Badge variant="outline" className="text-2xs text-muted-foreground">
+                默认配置
+              </Badge>
+            )}
+          </div>
+          <span className="truncate font-mono text-2xs text-muted-foreground">
+            {tunnel.managed ? shortUuid(tunnel.uuid) : "只读 · 外部 YAML"}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: "state",
+      header: "状态",
+      width: 150,
+      sortValue: (tunnel) => tunnel.state,
+      cell: (tunnel) => (
+        <div className="flex flex-col items-start gap-1">
+          {runBadge(tunnel.state)}
+          <span className="text-2xs text-muted-foreground">
+            {isActive(tunnel.state)
+              ? `运行 ${formatUptime(tunnel.startedAt)}`
+              : tunnel.lastError
+                ? "上次启动失败"
+                : "未运行"}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: "routes",
+      header: "Ingress",
+      width: 240,
+      sortValue: (tunnel) => tunnel.routes.length,
+      cell: (tunnel) => (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="num text-xs text-foreground">
+            {tunnel.routes.length} 条规则
+          </span>
+          <span className="truncate text-2xs text-muted-foreground">
+            {tunnel.routes.length > 0
+              ? tunnel.routes
+                  .slice(0, 2)
+                  .map((item) => routeEndpoint(item))
+                  .join(" · ")
+              : "仅有 catch-all 404"}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: "autoStart",
+      header: "开机自启",
+      width: 110,
+      align: "center",
+      cell: (tunnel) => (
+        <Switch
+          checked={tunnel.autoStart}
+          disabled={!tunnel.managed || deck.busyIds.includes(tunnel.id)}
+          onCheckedChange={(checked) => {
+            void run(
+              tunnelDeckActions.setAutoStart(tunnel.id, checked),
+              checked ? "已开启开机自启" : "已关闭开机自启",
+              "无法更新自启设置",
+            );
+          }}
+          aria-label={`${tunnel.name} 开机自启`}
+        />
+      ),
+    },
+    {
+      key: "actions",
+      header: "操作",
+      width: 250,
+      align: "right",
+      cell: (tunnel) => {
+        const busy =
+          deck.busyIds.includes(tunnel.id) ||
+          tunnel.state === "starting" ||
+          tunnel.state === "stopping";
+        return (
+          <div className="flex items-center justify-end gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              disabled={busy}
+              aria-label={isActive(tunnel.state) ? "停止隧道" : "启动隧道"}
+              title={isActive(tunnel.state) ? "停止隧道" : "启动隧道"}
+              onClick={() => {
+                void run(
+                  tunnelDeckActions.toggle(tunnel.id),
+                  isActive(tunnel.state)
+                    ? `已请求停止 ${tunnel.name}`
+                    : `已请求启动 ${tunnel.name}`,
+                );
+              }}
+            >
+              {isActive(tunnel.state) ? (
+                <Square aria-hidden="true" />
+              ) : (
+                <Play aria-hidden="true" />
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="查看运行日志"
+              title="运行日志"
+              onClick={() => goLogs(tunnel.id)}
+            >
+              <ScrollText aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              aria-label="隧道详情"
+              title="详情"
+              onClick={() => goDetail(tunnel.id)}
+            >
+              <Info aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              disabled={!tunnel.managed}
+              aria-label="编辑隧道"
+              title={tunnel.managed ? "编辑" : "只读配置不可编辑"}
+              onClick={() => goEdit(tunnel.id)}
+            >
+              <Pencil aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 text-destructive hover:text-destructive"
+              disabled={!tunnel.managed}
+              aria-label="删除隧道"
+              title={tunnel.managed ? "删除" : "只读配置不可删除"}
+              onClick={() => requestDelete([tunnel.id])}
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  const tableStatus =
+    deck.status === "loading"
+      ? "loading"
+      : deck.status === "error" && tunnels.length === 0
+        ? "error"
+        : "ready";
+
+  return (
+    <div className="page-pad flex flex-col gap-4">
+      <SectionHeader
+        title="Cloudflare Tunnel"
+        subtitle="本地优先的隧道管理：配置、凭据与 cloudflared 进程都留在本机。"
+        trailing={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void tunnelDeckActions.refresh()}
+            >
+              <RefreshCw aria-hidden="true" />
+              刷新
+            </Button>
+            <Button type="button" onClick={goCreate}>
+              <Plus aria-hidden="true" />
+              新建隧道
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card>
+          <div className="flex flex-col gap-0.5 p-4">
+            <span className="text-xs text-muted-foreground">隧道总数</span>
+            <span className="num text-2xl font-semibold text-foreground">
+              {tunnels.length}
+            </span>
+            <span className="text-2xs text-muted-foreground">
+              {tunnels.filter((tunnel) => tunnel.managed).length} 个由 TunnelDeck
+              托管
+            </span>
+          </div>
+        </Card>
+        <Card>
+          <div className="flex flex-col gap-0.5 p-4">
+            <span className="text-xs text-muted-foreground">运行中</span>
+            <span className="num text-2xl font-semibold text-foreground">
+              {runningCount}
+            </span>
+            <span className="text-2xs text-muted-foreground">
+              含启动中的隧道
+            </span>
+          </div>
+        </Card>
+        <Card>
+          <div className="flex flex-col gap-0.5 p-4">
+            <span className="text-xs text-muted-foreground">Ingress 路由</span>
+            <span className="num text-2xl font-semibold text-foreground">
+              {routeCount}
+            </span>
+            <span className="text-2xs text-muted-foreground">
+              所有隧道的 hostname 规则
+            </span>
+          </div>
+        </Card>
+        <Card>
+          <div className="flex flex-col gap-0.5 p-4">
+            <span className="text-xs text-muted-foreground">异常</span>
+            <span className="num text-2xl font-semibold text-foreground">
+              {errorCount}
+            </span>
+            <span className="text-2xs text-muted-foreground">
+              {errorCount > 0 ? "请查看日志与 cloudflared 路径" : "一切正常"}
+            </span>
+          </div>
+        </Card>
+      </div>
+
+      {deck.cloudflared.ready ? null : (
+        <Alert
+          variant="warning"
+          title="未找到 cloudflared"
+          description="请先在设置中指定 cloudflared.exe，或把它加入 PATH；否则隧道无法启动。"
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                window.location.hash = hashForRoute("/tunneldeck/settings");
+              }}
+            >
+              去设置
+            </Button>
+          }
+        />
+      )}
+
+      {deck.cloudflared.externalProcesses > 0 ? (
+        <Alert
+          variant="info"
+          title={`检测到 ${deck.cloudflared.externalProcesses} 个外部 cloudflared 进程`}
+          description="它们不受 TunnelDeck 管理；若启动时报端口或配置冲突，请先结束这些进程。"
+          icon={<CircleCheck aria-hidden="true" />}
+        />
+      ) : null}
+
+      {deck.error ? (
+        <Alert
+          variant="destructive"
+          title="后端同步失败"
+          description={deck.error}
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void tunnelDeckActions.refresh()}
+            >
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+
+      {confirm ? (
+        <Card className="border border-destructive/35">
+          <div className="flex flex-col gap-3 p-4">
+            <div className="flex flex-col gap-1">
+              <span className="text-sm font-medium text-foreground">
+                确认删除 {confirm.ids.length} 个隧道？
+              </span>
+              <span className="text-xs text-muted-foreground">
+                本地 YAML 与日志会从 TunnelDeck 数据目录移除；正在运行的隧道会先停止。
+              </span>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-foreground">
+              <Checkbox
+                checked={confirm.removeRemote}
+                onCheckedChange={(checked) =>
+                  setConfirm((previous) =>
+                    previous
+                      ? { ...previous, removeRemote: checked === true }
+                      : previous,
+                  )
+                }
+              />
+              同时删除 Cloudflare 侧隧道（需要 cert.pem 与网络）
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={deleting}
+                onClick={() => setConfirm(null)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={deleting}
+                onClick={() => void confirmDelete()}
+              >
+                <Trash2 aria-hidden="true" />
+                {deleting ? "删除中…" : "确认删除"}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      <Card className="overflow-hidden">
+        <TableToolbar
+          query={query}
+          onQueryChange={setQuery}
+          placeholder="搜索名称、UUID 或域名…"
+          filters={
+            <SegmentedControl<RunFilter>
+              options={FILTER_OPTIONS}
+              value={filter}
+              onValueChange={setFilter}
+              label="按运行状态筛选"
+            />
+          }
+          actions={
+            <span className="text-xs text-muted-foreground">
+              <span className="num">{rows.length}</span> / {tunnels.length} 个隧道
+            </span>
+          }
+        />
+        <BulkBar
+          count={selected.size}
+          onClear={() => setSelected(new Set())}
+          unit="个隧道"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => void bulkToggle("start")}
+          >
+            <Play aria-hidden="true" />
+            启动
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => void bulkToggle("stop")}
+          >
+            <Square aria-hidden="true" />
+            停止
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            className="h-7 px-2 text-xs"
+            onClick={() =>
+              requestDelete(
+                tunnels
+                  .filter(
+                    (tunnel) =>
+                      tunnel.managed && selected.has(tunnel.id),
+                  )
+                  .map((tunnel) => tunnel.id),
+              )
+            }
+          >
+            <Trash2 aria-hidden="true" />
+            删除
+          </Button>
+        </BulkBar>
+        <DataTable<TunnelInfo>
+          columns={columns}
+          rows={rows}
+          rowKey={(tunnel) => tunnel.id}
+          sort={sort}
+          onSortChange={setSort}
+          selectable
+          selectedKeys={selected}
+          onToggleRow={toggleRow}
+          onToggleAll={toggleAll}
+          allSelected={allSelected}
+          someSelected={someSelected}
+          status={tableStatus}
+          errorMessage={deck.error ?? undefined}
+          onRetry={() => void tunnelDeckActions.refresh()}
+          emptyTitle={tunnels.length === 0 ? "还没有隧道" : "没有匹配的隧道"}
+          emptyDescription={
+            tunnels.length === 0
+              ? "新建一个隧道，或在 ~/.cloudflared/config.yml 中维护默认配置。"
+              : "调整搜索关键词或状态筛选后重试。"
+          }
+          emptyAction={
+            tunnels.length === 0 ? (
+              <Button type="button" size="sm" onClick={goCreate}>
+                <Plus aria-hidden="true" />
+                新建隧道
+              </Button>
+            ) : null
+          }
+          caption="Cloudflare Tunnel 列表"
+        />
+      </Card>
+
+      {tunnels.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <CircleAlert aria-hidden="true" className="size-3.5" />
+          停止隧道会中断所有已发布的 hostname；删除前请确认没有其他机器在复用凭据。
+        </div>
+      ) : null}
+    </div>
+  );
+}

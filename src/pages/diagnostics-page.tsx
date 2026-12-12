@@ -265,4 +265,4 @@ function LogRow({ entry }: { entry: LogEntry }) {
 
 export default DiagnosticsPage;
 
-export const route: import("@/lib/page-meta").PageMeta = { path: "/diagnostics", title: "诊断", icon: "ScrollText", group: "工具", order: 10, desc: "本机运行日志与渲染链路自检", status: "keep" };
+export const route: import("@/lib/page-meta").PageMeta = { path: "/diagnostics", title: "诊断", icon: "ScrollText", group: "工具", order: 10, desc: "本机运行日志与渲染链路自检", status: "keep", edition: "suite" };

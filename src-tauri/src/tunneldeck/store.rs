@@ -1,0 +1,616 @@
+//! 状态、路径、JSON 落盘、校验与时间/ID 小工具。
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use super::types::{
+    CloudflaredStatus, TunnelDeckSettings, TunnelDraft, TunnelInfo, TunnelRunState, TunnelRoute,
+};
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DECK_DIRNAME: &str = "TunnelDeck";
+
+#[derive(Clone, Debug)]
+pub struct DeckPaths {
+    pub root: PathBuf,
+}
+
+impl DeckPaths {
+    pub fn resolve() -> Self {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+            .unwrap_or_else(|| {
+                std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+            });
+        Self {
+            root: base.join(DECK_DIRNAME),
+        }
+    }
+
+    pub fn tunnels_file(&self) -> PathBuf {
+        self.root.join("tunnels.json")
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
+    pub fn tunnels_dir(&self) -> PathBuf {
+        self.root.join("tunnels")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    pub fn log_file(&self, name: &str) -> PathBuf {
+        self.logs_dir()
+            .join(format!("{}.log", sanitize_file_name(name)))
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.root)
+            .map_err(|err| format!("创建目录失败 {}: {err}", self.root.display()))?;
+        fs::create_dir_all(self.tunnels_dir())
+            .map_err(|err| format!("创建目录失败 {}: {err}", self.tunnels_dir().display()))?;
+        fs::create_dir_all(self.logs_dir())
+            .map_err(|err| format!("创建目录失败 {}: {err}", self.logs_dir().display()))?;
+        Ok(())
+    }
+}
+
+/// 由 Rust 持有的 cloudflared 子进程；`Child` 用来 `try_wait` 判定存活。
+pub struct ManagedProcess {
+    pub pid: u32,
+    pub child: Child,
+}
+
+pub struct DeckState {
+    pub paths: DeckPaths,
+    pub tunnels: Vec<TunnelInfo>,
+    pub settings: TunnelDeckSettings,
+    pub processes: HashMap<String, ManagedProcess>,
+    pub loaded: bool,
+    pub detect_cache: Option<(Instant, CloudflaredStatus)>,
+}
+
+impl DeckState {
+    fn new() -> Self {
+        Self {
+            paths: DeckPaths::resolve(),
+            tunnels: Vec::new(),
+            settings: TunnelDeckSettings::default(),
+            processes: HashMap::new(),
+            loaded: false,
+            detect_cache: None,
+        }
+    }
+}
+
+static DECK: OnceLock<Mutex<DeckState>> = OnceLock::new();
+
+pub fn deck() -> Result<MutexGuard<'static, DeckState>, String> {
+    let mutex = DECK.get_or_init(|| Mutex::new(DeckState::new()));
+    mutex
+        .lock()
+        .map_err(|_| "TunnelDeck 状态锁已中毒（内部错误），请重启应用".to_string())
+}
+
+pub fn ensure_loaded(state: &mut DeckState) -> Result<(), String> {
+    if state.loaded {
+        return Ok(());
+    }
+    state.paths.ensure_dirs()?;
+    if let Some(mut tunnels) = read_json_optional::<Vec<TunnelInfo>>(&state.paths.tunnels_file())? {
+        // 进程状态不能跨重启保留：崩溃/退出时还 running 的隧道一律回到 stopped。
+        for tunnel in &mut tunnels {
+            sanitize_runtime(tunnel);
+        }
+        state.tunnels = tunnels;
+    }
+    if let Some(settings) =
+        read_json_optional::<TunnelDeckSettings>(&state.paths.settings_file())?
+    {
+        state.settings = settings;
+    }
+    state.settings = clamp_settings(state.settings.clone());
+    state.loaded = true;
+    Ok(())
+}
+
+pub fn sanitize_runtime(tunnel: &mut TunnelInfo) {
+    if tunnel.state != TunnelRunState::Stopped {
+        tunnel.state = TunnelRunState::Stopped;
+        tunnel.started_at = None;
+        tunnel.pid = None;
+        tunnel.remote_connections = 0;
+    }
+}
+
+pub fn clamp_settings(mut settings: TunnelDeckSettings) -> TunnelDeckSettings {
+    settings.reconnect_delay_sec = settings.reconnect_delay_sec.clamp(3, 120);
+    settings.log_buffer_lines = settings.log_buffer_lines.clamp(100, 5000);
+    settings.cloudflared_path = settings.cloudflared_path.trim().to_string();
+    settings
+}
+
+pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<T>(&raw) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => {
+                eprintln!(
+                    "[forui] tunneldeck: 解析 {} 失败（按空数据继续）: {err}",
+                    path.display()
+                );
+                Ok(None)
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("读取 {} 失败: {err}", path.display())),
+    }
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建目录失败 {}: {err}", parent.display()))?;
+    }
+    let body = serde_json::to_string_pretty(value)
+        .map_err(|err| format!("序列化失败 {}: {err}", path.display()))?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, body).map_err(|err| format!("写入失败 {}: {err}", temp.display()))?;
+    fs::rename(&temp, path).map_err(|err| {
+        format!(
+            "替换失败 {} -> {}: {err}",
+            temp.display(),
+            path.display()
+        )
+    })
+}
+
+pub fn save_tunnels(state: &DeckState) -> Result<(), String> {
+    write_json_atomic(&state.paths.tunnels_file(), &state.tunnels)
+}
+
+pub fn save_settings(state: &DeckState) -> Result<(), String> {
+    write_json_atomic(&state.paths.settings_file(), &state.settings)
+}
+
+pub fn find_tunnel<'a>(tunnels: &'a [TunnelInfo], id: &str) -> Result<usize, String> {
+    tunnels
+        .iter()
+        .position(|tunnel| tunnel.id == id)
+        .ok_or_else(|| "隧道不存在或已被删除".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 时间 / ID
+// ---------------------------------------------------------------------------
+
+pub fn iso_from_epoch_ms(epoch_ms: u128) -> String {
+    let secs = (epoch_ms / 1000) as i64;
+    let millis = (epoch_ms % 1000) as u32;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
+    )
+}
+
+/// Howard Hinnant 的 civil_from_days 算法（1970-01-01 起的天数 → 年月日）。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (y + if month <= 2 { 1 } else { 0 }, month, day)
+}
+
+pub fn iso_now() -> String {
+    iso_from_epoch_ms(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0),
+    )
+}
+
+/// 进程内生成的 UUIDv4（不引入 uuid crate；足够作为本地标识）。
+pub fn new_uuid() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut seed = nanos
+        ^ counter.rotate_left(17)
+        ^ (std::process::id() as u64).rotate_left(33);
+    let mut bytes = [0u8; 16];
+    for byte in &mut bytes {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *byte = (seed >> 33) as u8;
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    )
+}
+
+pub fn new_id(prefix: &str) -> String {
+    format!("{}_{}", prefix, new_uuid())
+}
+
+// ---------------------------------------------------------------------------
+// 路径 / 环境变量 / YAML
+// ---------------------------------------------------------------------------
+
+pub fn sanitize_file_name(name: &str) -> String {
+    let mut cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            other => other,
+        })
+        .collect();
+    if cleaned.is_empty() {
+        cleaned = "tunnel".to_string();
+    }
+    cleaned
+}
+
+/// 展开 `%APPDATA%` 之类的环境变量（不支持的写法原样保留）。
+pub fn expand_env(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                let valid = name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '(' || ch == ')');
+                if valid {
+                    if let Ok(value) = std::env::var(name) {
+                        out.push_str(&value);
+                        rest = &after[end + 1..];
+                        continue;
+                    }
+                }
+                out.push('%');
+                rest = after;
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn yaml_scalar(value: &str) -> String {
+    let needs_quote = value.is_empty()
+        || value.starts_with('-')
+        || value
+            .chars()
+            .any(|ch| matches!(ch, ':' | '#' | '{' | '}' | '[' | ']' | ',' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`'));
+    if needs_quote {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        value.to_string()
+    }
+}
+
+/// 写 cloudflared 的 ingress YAML（managed 隧道在 create/update 时调用）。
+pub fn write_config(paths: &DeckPaths, tunnel: &TunnelInfo) -> Result<(), String> {
+    paths.ensure_dirs()?;
+    let config = expand_env(&tunnel.config_path);
+    let config_path = PathBuf::from(&config);
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建配置目录失败 {}: {err}", parent.display()))?;
+    }
+    let mut yaml = String::new();
+    yaml.push_str("# 由 Forui TunnelDeck 管理；手动修改会在下次保存时被覆盖。\n");
+    if !tunnel.uuid.trim().is_empty() {
+        yaml.push_str(&format!("tunnel: {}\n", yaml_scalar(tunnel.uuid.trim())));
+    }
+    if let Some(credentials) = &tunnel.credentials_file {
+        yaml.push_str(&format!(
+            "credentials-file: {}\n",
+            yaml_scalar(&expand_env(credentials))
+        ));
+    }
+    yaml.push_str("ingress:\n");
+    for route in &tunnel.routes {
+        yaml.push_str(&format!(
+            "  - hostname: {}\n    service: {}\n",
+            yaml_scalar(route.hostname.trim()),
+            yaml_scalar(route.service.trim())
+        ));
+        if let Some(path) = &route.path {
+            yaml.push_str(&format!("    path: {}\n", yaml_scalar(path.trim())));
+        }
+    }
+    yaml.push_str("  - service: http_status:404\n");
+    fs::write(&config_path, yaml)
+        .map_err(|err| format!("写入配置文件失败 {}: {err}", config_path.display()))
+}
+
+// ---------------------------------------------------------------------------
+// 校验（与 src/apps/tunneldeck/validation.ts 同规则）
+// ---------------------------------------------------------------------------
+
+pub fn validate_tunnel_name(value: &str) -> Result<String, String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("请输入隧道名称".to_string());
+    }
+    if name.chars().count() < 2 {
+        return Err("名称至少 2 个字符".to_string());
+    }
+    if name.chars().count() > 40 {
+        return Err("名称最多 40 个字符".to_string());
+    }
+    if name.chars().any(|ch| "<>:\"/\\|?*".contains(ch)) {
+        return Err("名称不能包含 \\ / : * ? \" < > |".to_string());
+    }
+    Ok(name.to_string())
+}
+
+pub fn normalize_routes(routes: &[TunnelRoute]) -> Result<Vec<TunnelRoute>, String> {
+    if routes.is_empty() {
+        return Err("至少配置一条路由".to_string());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut normalized = Vec::with_capacity(routes.len());
+    for (index, route) in routes.iter().enumerate() {
+        let hostname = route.hostname.trim().to_ascii_lowercase();
+        let service = route.service.trim().to_string();
+        if hostname.is_empty() && service.is_empty() {
+            if routes.len() == 1 {
+                return Err("至少配置一条路由".to_string());
+            }
+            return Err(format!("第 {} 行为空，请填写或删除", index + 1));
+        }
+        if hostname.is_empty() {
+            return Err(format!("第 {} 行缺少域名", index + 1));
+        }
+        if service.is_empty() {
+            return Err(format!("第 {} 行缺少服务地址", index + 1));
+        }
+        let path = route
+            .path
+            .as_ref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if let Some(prefix) = &path {
+            if !prefix.starts_with('/') {
+                return Err("路径必须以 / 开头".to_string());
+            }
+            if prefix.chars().any(char::is_whitespace) {
+                return Err("路径不能包含空格".to_string());
+            }
+        }
+        let key = format!("{hostname}{}", path.clone().unwrap_or_default());
+        if seen.contains(&key) {
+            return Err(format!("域名与路径重复：{key}"));
+        }
+        seen.push(key);
+        let id = if route.id.trim().is_empty() {
+            new_id("rt")
+        } else {
+            route.id.clone()
+        };
+        normalized.push(TunnelRoute {
+            id,
+            hostname,
+            service,
+            path,
+        });
+    }
+    Ok(normalized)
+}
+
+pub fn draft_routes(draft: &TunnelDraft) -> Result<Vec<TunnelRoute>, String> {
+    normalize_routes(&draft.routes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> TunnelInfo {
+        TunnelInfo {
+            id: "td_test".into(),
+            name: "demo".into(),
+            uuid: "uuid-1".into(),
+            managed: true,
+            config_path: "C:\\tmp\\x.yml".into(),
+            credentials_file: Some("%APPDATA%\\cloudflared\\uuid-1.json".into()),
+            routes: vec![TunnelRoute {
+                id: "rt_1".into(),
+                hostname: "a.example.com".into(),
+                service: "http://localhost:3000".into(),
+                path: None,
+            }],
+            auto_start: false,
+            started_at: None,
+            last_error: None,
+            pid: None,
+            remote_connections: 0,
+            state: TunnelRunState::Stopped,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            log_path: "C:\\tmp\\x.log".into(),
+        }
+    }
+
+    #[test]
+    fn settings_and_tunnel_serialize_as_camel_case() {
+        let settings = serde_json::to_value(TunnelDeckSettings::default()).unwrap();
+        for key in [
+            "cloudflaredPath",
+            "autoReconnect",
+            "reconnectDelaySec",
+            "launchAtLogin",
+            "startTunnelsOnLaunch",
+            "closeToTray",
+            "logBufferLines",
+            "confirmBeforeStop",
+        ] {
+            assert!(settings.get(key).is_some(), "missing key {key}");
+        }
+        let tunnel = serde_json::to_value(sample()).unwrap();
+        for key in [
+            "configPath",
+            "credentialsFile",
+            "autoStart",
+            "startedAt",
+            "lastError",
+            "remoteConnections",
+            "createdAt",
+            "logPath",
+        ] {
+            assert!(tunnel.get(key).is_some(), "missing key {key}");
+        }
+        assert_eq!(tunnel["state"], "stopped");
+        assert!(tunnel.get("config_path").is_none());
+    }
+
+    #[test]
+    fn draft_deserializes_camel_case_and_normalizes() {
+        let draft: TunnelDraft = serde_json::from_value(serde_json::json!({
+            "name": "demo",
+            "routes": [{"id": "rt_1", "hostname": "A.Example.com", "service": "http://localhost:3000", "path": "/api"}],
+            "autoDns": true,
+            "autoStart": true
+        }))
+        .unwrap();
+        assert!(draft.auto_dns && draft.auto_start);
+        let routes = draft_routes(&draft).unwrap();
+        assert_eq!(routes[0].hostname, "a.example.com");
+        assert_eq!(routes[0].path.as_deref(), Some("/api"));
+    }
+
+    #[test]
+    fn validation_matches_frontend_rules() {
+        assert!(validate_tunnel_name(" ").is_err());
+        assert!(validate_tunnel_name("a").is_err());
+        assert!(validate_tunnel_name("a:b").is_err());
+        assert!(validate_tunnel_name("demo").is_ok());
+
+        let one_empty = vec![TunnelRoute {
+            id: String::new(),
+            hostname: String::new(),
+            service: String::new(),
+            path: None,
+        }];
+        assert_eq!(normalize_routes(&one_empty).unwrap_err(), "至少配置一条路由");
+
+        let bad_path = vec![TunnelRoute {
+            id: "rt".into(),
+            hostname: "a.com".into(),
+            service: "http://x".into(),
+            path: Some("api".into()),
+        }];
+        assert_eq!(
+            normalize_routes(&bad_path).unwrap_err(),
+            "路径必须以 / 开头"
+        );
+
+        let duplicated = vec![
+            TunnelRoute {
+                id: "rt1".into(),
+                hostname: "a.com".into(),
+                service: "http://x".into(),
+                path: None,
+            },
+            TunnelRoute {
+                id: "rt2".into(),
+                hostname: "A.com".into(),
+                service: "http://y".into(),
+                path: None,
+            },
+        ];
+        assert!(normalize_routes(&duplicated)
+            .unwrap_err()
+            .contains("重复"));
+    }
+
+    #[test]
+    fn write_config_emits_ingress_and_catch_all() {
+        let dir = std::env::temp_dir().join(format!("forui-td-test-{}", std::process::id()));
+        let paths = DeckPaths { root: dir.clone() };
+        let mut tunnel = sample();
+        tunnel.config_path = dir.join("tunnel.yml").to_string_lossy().to_string();
+        write_config(&paths, &tunnel).unwrap();
+        let yaml = fs::read_to_string(&tunnel.config_path).unwrap();
+        assert!(yaml.contains("tunnel: uuid-1"));
+        assert!(yaml.contains("hostname: a.example.com"));
+        assert!(yaml.contains("service: 'http://localhost:3000'"));
+        assert!(yaml.contains("http_status:404"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uuid_has_v4_layout() {
+        let uuid = new_uuid();
+        assert_eq!(uuid.len(), 36);
+        let bytes = uuid.as_bytes();
+        assert_eq!(bytes[8], b'-');
+        assert_eq!(bytes[13], b'-');
+        assert_eq!(bytes[14], b'4');
+        assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    #[test]
+    fn iso_epoch_roundtrip() {
+        assert_eq!(iso_from_epoch_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_from_epoch_ms(1_787_000_000_000).len(), 24);
+    }
+}

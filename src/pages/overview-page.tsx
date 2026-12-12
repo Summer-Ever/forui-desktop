@@ -229,7 +229,7 @@ function MetricCard({
   );
 }
 
-export const route: import("@/lib/page-meta").PageMeta = { path: "/overview", title: "概览", icon: "LayoutDashboard", group: "主导航", order: 10, desc: "关键指标、任务进度与系统状态一览", status: "core" };
+export const route: import("@/lib/page-meta").PageMeta = { path: "/overview", title: "概览", icon: "LayoutDashboard", group: "主导航", order: 10, desc: "关键指标、任务进度与系统状态一览", status: "core", edition: "suite" };
 
 /** Registry adapter: the shell mounts pages without props. */
 export default function OverviewRoute() {

@@ -24,7 +24,8 @@
         "decorations": false,
         "shadow": true,
         "fullscreen": false,
-        "theme": null
+        "theme": null,
+        "dragDropEnabled": false
       }
     ],
     "security": {

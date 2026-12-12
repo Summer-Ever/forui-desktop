@@ -26,6 +26,7 @@ export const route: PageMeta = {
   order: 25,
   desc: "快捷键、常见问题、诊断信息与版本许可",
   status: "keep",
+  edition: "suite",
 };
 
 interface ShortcutRow {

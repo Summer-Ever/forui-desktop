@@ -1,0 +1,433 @@
+/**
+ * 开发/浏览器预览用的本地后端。
+ *
+ * 与 Rust 实现保持同一套语义：启动/停止有过渡态、日志按行追加、配置增删改会
+ * 立即落到 localStorage。进程本身不存在，启动 1.2 秒后进入 running 并周期性
+ * 增加连接数，以便把行状态、轮询与日志页跑通。
+ */
+import { newId, newUuid } from "./ids";
+import {
+  loadSettings,
+  loadTunnels,
+  saveSettings as persistSettings,
+  saveTunnels,
+} from "./persistence";
+import {
+  MOCK_CLOUDFLARED_PATH,
+  MOCK_DATA_ROOT,
+  seedCloudflared,
+} from "./seed";
+import type {
+  CloudflaredStatus,
+  RuntimeLogLevel,
+  RuntimeLogLine,
+  TunnelDeckSettings,
+  TunnelDraft,
+  TunnelInfo,
+  TunnelRoute,
+  TunnelSnapshot,
+} from "./types";
+import { validateRoutes, validateTunnelName } from "./validation";
+import type { DeleteTunnelOptions, TunnelDeckBackend } from "./backend";
+
+const START_DELAY_MS = 1200;
+const STOP_DELAY_MS = 700;
+const LOG_HEARTBEAT_MS = 12_000;
+const CONNECTION_TICK_MS = 9_000;
+
+function cloneRoute(route: TunnelRoute): TunnelRoute {
+  return { ...route };
+}
+
+function cloneTunnel(tunnel: TunnelInfo): TunnelInfo {
+  return { ...tunnel, routes: tunnel.routes.map(cloneRoute) };
+}
+
+/** 内存后端：所有读写都通过一个实例，保证页面间数据一致。 */
+export function createMockBackend(): TunnelDeckBackend {
+  let tunnels: TunnelInfo[] = loadTunnels();
+  let settings: TunnelDeckSettings = loadSettings();
+  let cloudflared: CloudflaredStatus = seedCloudflared();
+
+  /** 正在启动/停止的隧道 → 完成时刻。 */
+  const pending = new Map<string, number>();
+  const logs = new Map<string, RuntimeLogLine[]>();
+  const lastHeartbeat = new Map<string, number>();
+  const lastConnectionTick = new Map<string, number>();
+
+  function appendLog(
+    tunnelId: string,
+    level: RuntimeLogLevel,
+    message: string,
+    at: number = Date.now(),
+    stream: RuntimeLogLine["stream"] = level === "error" || level === "warn"
+      ? "stderr"
+      : "stdout",
+  ): void {
+    const line: RuntimeLogLine = {
+      id: newId("log"),
+      at: new Date(at).toISOString(),
+      level,
+      stream,
+      message,
+    };
+    const limit = Math.max(100, settings.logBufferLines);
+    const list = [...(logs.get(tunnelId) ?? []), line].slice(-limit);
+    logs.set(tunnelId, list);
+  }
+
+  function seedLogs(): void {
+    const now = Date.now();
+    for (const tunnel of tunnels) {
+      appendLog(tunnel.id, "info", `INF 使用配置 ${tunnel.configPath}`, now - 90_000);
+      if (tunnel.state === "running") {
+        appendLog(
+          tunnel.id,
+          "info",
+          `INF 隧道已启动 name=${tunnel.name} pid=${tunnel.pid ?? 0}`,
+          now - 60_000,
+        );
+        appendLog(
+          tunnel.id,
+          "info",
+          `INF 已建立 ${tunnel.remoteConnections} 条连接 (edge)`,
+          now - 45_000,
+        );
+      }
+      if (tunnel.state === "error" && tunnel.lastError) {
+        appendLog(tunnel.id, "error", `ERR ${tunnel.lastError}`, now - 30_000);
+      }
+      lastHeartbeat.set(tunnel.id, now - LOG_HEARTBEAT_MS);
+      lastConnectionTick.set(tunnel.id, now - CONNECTION_TICK_MS);
+    }
+  }
+
+  function detect(): CloudflaredStatus {
+    const configured = settings.cloudflaredPath.trim();
+    const path = configured || MOCK_CLOUDFLARED_PATH;
+    cloudflared = {
+      ...cloudflared,
+      path: path || null,
+      ready: Boolean(path),
+      source: configured ? "custom" : "path",
+      version: path ? cloudflared.version ?? "2025.2.1" : null,
+    };
+    return { ...cloudflared };
+  }
+
+  function persist(): void {
+    saveTunnels(tunnels);
+    persistSettings(settings);
+  }
+
+  function findTunnel(id: string): TunnelInfo | null {
+    return tunnels.find((tunnel) => tunnel.id === id) ?? null;
+  }
+
+  function advance(): void {
+    const now = Date.now();
+    for (const tunnel of tunnels) {
+      const deadline = pending.get(tunnel.id);
+      if (deadline !== undefined && now >= deadline) {
+        pending.delete(tunnel.id);
+        if (tunnel.state === "starting") {
+          tunnel.state = "running";
+          tunnel.startedAt = new Date(now).toISOString();
+          tunnel.pid = 12_000 + Math.floor(Math.random() * 12_000);
+          tunnel.remoteConnections = 1;
+          tunnel.lastError = null;
+          lastHeartbeat.set(tunnel.id, now);
+          lastConnectionTick.set(tunnel.id, now);
+          appendLog(
+            tunnel.id,
+            "info",
+            `INF 隧道已启动 pid=${tunnel.pid}，开始建立连接`,
+            now,
+          );
+        } else if (tunnel.state === "stopping") {
+          tunnel.state = "stopped";
+          tunnel.startedAt = null;
+          tunnel.pid = null;
+          tunnel.remoteConnections = 0;
+          appendLog(tunnel.id, "info", "INF 隧道已停止", now);
+        }
+      }
+
+      if (tunnel.state !== "running") continue;
+
+      const lastLog = lastHeartbeat.get(tunnel.id) ?? 0;
+      if (now - lastLog >= LOG_HEARTBEAT_MS) {
+        lastHeartbeat.set(tunnel.id, now);
+        const connection = Math.max(1, tunnel.remoteConnections);
+        appendLog(
+          tunnel.id,
+          "info",
+          `INF 连接健康 connIndex=${connection - 1} edge=${newId("edge").slice(-5)}`,
+          now,
+        );
+      }
+
+      const lastTick = lastConnectionTick.get(tunnel.id) ?? 0;
+      if (now - lastTick >= CONNECTION_TICK_MS) {
+        lastConnectionTick.set(tunnel.id, now);
+        if (tunnel.remoteConnections < 6) {
+          tunnel.remoteConnections += 1;
+          appendLog(
+            tunnel.id,
+            "info",
+            `INF 注册新连接 connIndex=${tunnel.remoteConnections - 1}`,
+            now,
+          );
+        } else {
+          appendLog(tunnel.id, "warn", "WRN 连接数已达上限，等待边缘节点回收", now);
+        }
+      }
+    }
+  }
+
+  function snapshot(): TunnelSnapshot {
+    advance();
+    return {
+      tunnels: tunnels.map(cloneTunnel),
+      settings: { ...settings },
+      cloudflared: { ...cloudflared },
+    };
+  }
+
+  function requireTunnel(id: string): TunnelInfo {
+    const tunnel = findTunnel(id);
+    if (!tunnel) throw new Error("隧道不存在或已被删除");
+    return tunnel;
+  }
+
+  function startTunnel(id: string): Promise<void> {
+    advance();
+    const tunnel = requireTunnel(id);
+    if (tunnel.state === "running" || tunnel.state === "starting") {
+      return Promise.resolve();
+    }
+    appendLog(
+      tunnel.id,
+      "info",
+      `INF cloudflared tunnel --config ${tunnel.configPath} run`,
+      Date.now(),
+    );
+    tunnel.state = "starting";
+    tunnel.lastError = null;
+    tunnel.startedAt = null;
+    tunnel.pid = null;
+    pending.set(tunnel.id, Date.now() + START_DELAY_MS);
+    return Promise.resolve();
+  }
+
+  function stopTunnel(id: string): Promise<void> {
+    advance();
+    const tunnel = requireTunnel(id);
+    if (tunnel.state === "stopped" || tunnel.state === "stopping") {
+      return Promise.resolve();
+    }
+    if (tunnel.state === "starting" || tunnel.state === "error") {
+      tunnel.state = "stopped";
+      tunnel.startedAt = null;
+      tunnel.pid = null;
+      tunnel.remoteConnections = 0;
+      appendLog(tunnel.id, "info", "INF 已取消本次启动", Date.now());
+      return Promise.resolve();
+    }
+    appendLog(tunnel.id, "info", "INF 正在停止隧道（SIGTERM）", Date.now());
+    tunnel.state = "stopping";
+    pending.set(tunnel.id, Date.now() + STOP_DELAY_MS);
+    return Promise.resolve();
+  }
+
+  function createTunnel(draft: TunnelDraft): Promise<TunnelInfo> {
+    const nameError = validateTunnelName(draft.name);
+    if (nameError) throw new Error(nameError);
+    const routeError = validateRoutes(draft.routes);
+    if (routeError) throw new Error(routeError);
+    const name = draft.name.trim();
+    if (
+      tunnels.some(
+        (tunnel) => tunnel.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      throw new Error(`隧道名「${name}」已存在`);
+    }
+
+    const createdAt = new Date().toISOString();
+    const uuid = newUuid();
+    const tunnel: TunnelInfo = {
+      id: newId("td"),
+      name,
+      uuid,
+      managed: true,
+      configPath: `${MOCK_DATA_ROOT}\\tunnels\\${name}.yml`,
+      credentialsFile: `%USERPROFILE%\\.cloudflared\\${uuid}.json`,
+      routes: draft.routes.map((route) => ({
+        ...route,
+        id: route.id || newId("rt"),
+        hostname: route.hostname.trim().toLowerCase(),
+        service: route.service.trim(),
+        ...(route.path?.trim() ? { path: route.path.trim() } : {}),
+      })),
+      autoStart: draft.autoStart,
+      startedAt: null,
+      lastError: null,
+      pid: null,
+      remoteConnections: 0,
+      state: "stopped",
+      createdAt,
+      logPath: `${MOCK_DATA_ROOT}\\logs\\${name}.log`,
+    };
+    tunnels = [...tunnels, tunnel];
+    persist();
+    appendLog(tunnel.id, "info", `INF 已创建隧道配置 ${tunnel.configPath}`);
+    if (draft.autoDns) {
+      appendLog(
+        tunnel.id,
+        "info",
+        "INF 已请求创建 DNS CNAME（由 Cloudflare 侧异步生效）",
+      );
+    }
+    return Promise.resolve(cloneTunnel(tunnel));
+  }
+
+  function updateTunnel(id: string, draft: TunnelDraft): Promise<TunnelInfo> {
+    advance();
+    const tunnel = requireTunnel(id);
+    if (!tunnel.managed) {
+      throw new Error("默认配置为只读，请在 cloudflared 目录中维护");
+    }
+    const nameError = validateTunnelName(draft.name);
+    if (nameError) throw new Error(nameError);
+    const routeError = validateRoutes(draft.routes);
+    if (routeError) throw new Error(routeError);
+    const name = draft.name.trim();
+    if (
+      tunnels.some(
+        (other) =>
+          other.id !== id && other.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      throw new Error(`隧道名「${name}」已存在`);
+    }
+
+    tunnel.name = name;
+    tunnel.autoStart = draft.autoStart;
+    tunnel.routes = draft.routes.map((route) => ({
+      ...route,
+      id: route.id || newId("rt"),
+      hostname: route.hostname.trim().toLowerCase(),
+      service: route.service.trim(),
+      ...(route.path?.trim() ? { path: route.path.trim() } : {}),
+    }));
+
+    if (tunnel.state === "running") {
+      appendLog(tunnel.id, "info", "INF 配置已更新，正在重启隧道", Date.now());
+      tunnel.state = "starting";
+      tunnel.startedAt = null;
+      tunnel.pid = null;
+      tunnel.remoteConnections = 0;
+      pending.set(tunnel.id, Date.now() + START_DELAY_MS);
+    } else {
+      appendLog(tunnel.id, "info", "INF 配置已更新", Date.now());
+    }
+    persist();
+    return Promise.resolve(cloneTunnel(tunnel));
+  }
+
+  function deleteTunnel(
+    id: string,
+    _options: DeleteTunnelOptions,
+  ): Promise<void> {
+    advance();
+    const tunnel = requireTunnel(id);
+    if (!tunnel.managed) {
+      throw new Error("默认配置为只读，不能删除");
+    }
+    tunnels = tunnels.filter((item) => item.id !== id);
+    pending.delete(id);
+    logs.delete(id);
+    lastHeartbeat.delete(id);
+    lastConnectionTick.delete(id);
+    persist();
+    return Promise.resolve();
+  }
+
+  function setAutoStart(id: string, enabled: boolean): Promise<void> {
+    const tunnel = requireTunnel(id);
+    if (!tunnel.managed) {
+      throw new Error("默认配置不支持开机自启");
+    }
+    tunnel.autoStart = enabled;
+    persist();
+    return Promise.resolve();
+  }
+
+  function readLog(id: string, limit: number): Promise<RuntimeLogLine[]> {
+    requireTunnel(id);
+    advance();
+    const bounded = Math.max(1, Math.min(5000, Math.round(limit)));
+    return Promise.resolve((logs.get(id) ?? []).slice(-bounded));
+  }
+
+  function clearLog(id: string): Promise<void> {
+    requireTunnel(id);
+    logs.set(id, []);
+    return Promise.resolve();
+  }
+
+  function detectCloudflared(): Promise<CloudflaredStatus> {
+    return Promise.resolve(detect());
+  }
+
+  function setCloudflaredPath(path: string | null): Promise<CloudflaredStatus> {
+    settings = { ...settings, cloudflaredPath: path?.trim() ?? "" };
+    persistSettings(settings);
+    return Promise.resolve(detect());
+  }
+
+  function loginCloudflare(): Promise<CloudflaredStatus> {
+    cloudflared = {
+      ...detect(),
+      loginState: "logged-in",
+      certExists: true,
+      version: cloudflared.version ?? "2025.2.1",
+      ready: Boolean(cloudflared.path),
+    };
+    return Promise.resolve({ ...cloudflared });
+  }
+
+  function saveSettings(next: TunnelDeckSettings): Promise<void> {
+    settings = {
+      ...next,
+      reconnectDelaySec: Math.min(120, Math.max(3, next.reconnectDelaySec)),
+      logBufferLines: Math.min(5000, Math.max(100, next.logBufferLines)),
+    };
+    persistSettings(settings);
+    for (const [id, list] of logs.entries()) {
+      if (list.length > settings.logBufferLines) {
+        logs.set(id, list.slice(-settings.logBufferLines));
+      }
+    }
+    return Promise.resolve();
+  }
+
+  seedLogs();
+
+  return {
+    snapshot: () => Promise.resolve(snapshot()),
+    startTunnel,
+    stopTunnel,
+    createTunnel,
+    updateTunnel,
+    deleteTunnel,
+    setAutoStart,
+    readLog,
+    clearLog,
+    detectCloudflared,
+    setCloudflaredPath,
+    loginCloudflare,
+    saveSettings,
+  };
+}

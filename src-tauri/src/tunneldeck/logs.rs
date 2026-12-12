@@ -1,0 +1,208 @@
+//! cloudflared 输出日志：追加写入与尾部按行读取。
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use super::store;
+use super::types::{LogLevel, LogStream, RuntimeLogLine};
+
+const DEFAULT_MAX_LINES: usize = 2000;
+const MAX_READ_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+pub fn append_line(path: &Path, stream: StreamKind, line: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建日志目录失败 {}: {err}", parent.display()))?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|err| format!("打开日志失败 {}: {err}", path.display()))?;
+    let iso = store::iso_now();
+    // 只留 HH:MM:SS.mmm，日期放在行首的 ISO 里太噪。
+    let clock = iso.get(11..).unwrap_or(&iso).trim_end_matches('Z');
+    writeln!(file, "[{clock}] [{}] {}", stream.as_str(), line)
+        .map_err(|err| format!("写入日志失败 {}: {err}", path.display()))
+}
+
+pub fn clear(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建日志目录失败 {}: {err}", parent.display()))?;
+    }
+    File::create(path)
+        .map(|_| ())
+        .map_err(|err| format!("清空日志失败 {}: {err}", path.display()))
+}
+
+pub fn read_tail(path: &Path, limit: Option<usize>) -> Result<Vec<RuntimeLogLine>, String> {
+    let max_lines = limit.unwrap_or(DEFAULT_MAX_LINES).clamp(1, DEFAULT_MAX_LINES);
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("读取日志信息失败 {}: {err}", path.display())),
+    };
+    if meta.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let file_len = meta.len();
+    let read_len = file_len.min(MAX_READ_BYTES);
+    let mut file =
+        File::open(path).map_err(|err| format!("打开日志失败 {}: {err}", path.display()))?;
+    file.seek(SeekFrom::Start(file_len - read_len))
+        .map_err(|err| format!("定位日志失败 {}: {err}", path.display()))?;
+    let mut buffer = Vec::with_capacity(read_len as usize + 1);
+    file.read_to_end(&mut buffer)
+        .map_err(|err| format!("读取日志失败 {}: {err}", path.display()))?;
+    // 从文件中段开始时，第一行大概率被截断：丢弃到第一个换行为止。
+    let mut start_in_file = file_len - read_len;
+    if read_len < file_len && !buffer.is_empty() {
+        let cut = buffer
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|pos| pos + 1)
+            .unwrap_or(buffer.len());
+        buffer.drain(..cut);
+        start_in_file += cut as u64;
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    let mut all: Vec<RuntimeLogLine> = Vec::new();
+    let mut cursor = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if line.is_empty() {
+            cursor += raw.len();
+            continue;
+        }
+        let id = format!("log_{}", start_in_file + cursor as u64);
+        all.push(parse_line(line, id));
+        cursor += raw.len();
+    }
+    let start = all.len().saturating_sub(max_lines);
+    all.drain(..start);
+    Ok(all)
+}
+
+/// 从日志行里统计 cloudflared 已注册连接数（慢路径；快照走 64KB 尾部扫描）。
+#[allow(dead_code)]
+pub fn count_remote_connections(lines: &[RuntimeLogLine]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.message.contains("Registered tunnel connection"))
+        .count()
+}
+
+#[derive(Clone, Copy)]
+pub enum StreamKind {
+    Stdout,
+    Stderr,
+}
+
+impl StreamKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StreamKind::Stdout => "stdout",
+            StreamKind::Stderr => "stderr",
+        }
+    }
+}
+
+fn parse_line(raw: &str, id: String) -> RuntimeLogLine {
+    let mut rest = raw.trim_end();
+    let mut at = store::iso_now();
+    if let Some(stripped) = rest.strip_prefix('[') {
+        if let Some(end) = stripped.find(']') {
+            let clock = &stripped[..end];
+            if !clock.is_empty() {
+                at = qualify_clock(clock);
+            }
+            rest = stripped[end + 1..].trim_start();
+        }
+    }
+    let stream = if let Some(stripped) = rest.strip_prefix("[stderr]") {
+        rest = stripped.trim_start();
+        LogStream::Stderr
+    } else if let Some(stripped) = rest.strip_prefix("[stdout]") {
+        rest = stripped.trim_start();
+        LogStream::Stdout
+    } else {
+        LogStream::Stdout
+    };
+    let mut level = LogLevel::Info;
+    let mut message = rest;
+    if let Some(stripped) = message.strip_prefix("ERR ") {
+        level = LogLevel::Error;
+        message = stripped;
+    } else if let Some(stripped) = message.strip_prefix("WRN ") {
+        level = LogLevel::Warn;
+        message = stripped;
+    } else if let Some(stripped) = message.strip_prefix("INF ") {
+        message = stripped;
+    } else if message.starts_with("FTL ") {
+        level = LogLevel::Error;
+    }
+    RuntimeLogLine {
+        id,
+        at,
+        level,
+        stream,
+        message: message.to_string(),
+    }
+}
+
+fn qualify_clock(clock: &str) -> String {
+    let now = store::iso_now();
+    let date = now.get(..10).unwrap_or("1970-01-01");
+    format!("{date}T{}Z", clock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tunneldeck::types::LogLevel;
+    use std::io::Write;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("forui-log-{name}-{}.log", std::process::id()))
+    }
+
+    #[test]
+    fn read_tail_returns_last_lines() {
+        let path = temp_path("tail");
+        let mut file = File::create(&path).unwrap();
+        for index in 0..6 {
+            writeln!(
+                file,
+                "[00:00:{:02}.000] [stdout] INF line {index}",
+                index
+            )
+            .unwrap();
+        }
+        drop(file);
+        let lines = read_tail(&path, Some(2)).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].message.ends_with("line 5"));
+        assert_eq!(lines[1].level, LogLevel::Info);
+        assert!(lines[0].id < lines[1].id);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_tail_skips_truncated_first_line_over_1mib() {
+        let path = temp_path("big");
+        let pad = "x".repeat(600);
+        let mut file = File::create(&path).unwrap();
+        for index in 0..2000 {
+            writeln!(file, "[01:02:03.004] [stderr] ERR {pad}-{index}").unwrap();
+        }
+        drop(file);
+        let lines = read_tail(&path, Some(5)).unwrap();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[4].message.ends_with("-1999"));
+        assert!(lines.iter().all(|line| line.message.starts_with("xx")));
+        assert!(lines.iter().all(|line| line.level == LogLevel::Error));
+        let _ = fs::remove_file(&path);
+    }
+}
