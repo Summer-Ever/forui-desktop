@@ -1014,6 +1014,58 @@ export class AssetVaultStore {
     };
   }
 
+  /**
+   * 批量重命名文件（磁盘 + 索引）：同目录内按「前缀 + 递增序号 + 原扩展名」改名。
+   *
+   * 目标已存在同名文件时底层移动会失败，该条计入 `failures`，绝不覆盖别人的文件；
+   * 别名（alias）保持不变，所以展示名不会变，只是磁盘文件名与索引路径变了。
+   */
+  async renameAssetsWithFiles(
+    ids: readonly string[],
+    options: { prefix: string; start: number; pad: number },
+  ): Promise<{ renamed: number; failures: string[] }> {
+    const targets = this.snapshot.assets
+      .filter((asset) => ids.includes(asset.id) && !asset.isDeleted)
+      .slice()
+      .sort((a, b) => a.originalName.localeCompare(b.originalName, "zh-Hans-CN"));
+    const prefix = options.prefix;
+    const pad = Math.min(Math.max(Math.trunc(options.pad), 1), 6);
+    let seq = Math.max(Math.trunc(options.start), 0);
+    const mapped = new Map<string, { path: string; originalName: string }>();
+    const failures: string[] = [];
+    for (const asset of targets) {
+      const dir = asset.path.replace(/[\\/][^\\/]+$/, "");
+      const ext = /(\.[^./\\]+)$/.exec(asset.path)?.[1] ?? "";
+      const originalName = `${prefix}${String(seq).padStart(pad, "0")}${ext}`;
+      seq += 1;
+      const nextPath = `${dir}\\${originalName}`;
+      if (nextPath === asset.path) continue;
+      try {
+        if (this.hostMode) {
+          const result = await movePath(asset.path, nextPath);
+          mapped.set(asset.id, { path: result.data ?? nextPath, originalName });
+        } else {
+          mapped.set(asset.id, { path: nextPath, originalName });
+        }
+      } catch (error) {
+        failures.push(
+          `${asset.originalName}：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    if (mapped.size > 0) {
+      this.mutate((snapshot) => ({
+        assets: snapshot.assets.map((asset) => {
+          const next = mapped.get(asset.id);
+          return next
+            ? { ...asset, path: next.path, originalName: next.originalName }
+            : asset;
+        }),
+      }));
+    }
+    return { renamed: mapped.size, failures };
+  }
+
   /** 从回收站还原：有 `previousPath` 的（真移动过的）文件先移回原位置。 */
   async restoreAssetsWithFiles(
     ids: readonly string[],

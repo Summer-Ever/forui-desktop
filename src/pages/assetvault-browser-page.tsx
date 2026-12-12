@@ -1799,8 +1799,17 @@ export function AssetVaultBrowserPage() {
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-3 py-2 text-xs text-muted-foreground">
             <span className="num">{page.total} 项资产</span>
             {selectedIds.length > 0 ? (
-              <span className="num text-foreground">
-                已选 {selectedIds.length} 项
+              <span className="flex items-center gap-2">
+                <span className="num text-foreground">
+                  已选 {selectedIds.length} 项
+                </span>
+                <Button
+                  variant="ghost"
+                  className="h-6 px-2 text-xs text-primary"
+                  onClick={() => setInspectorOpen(true)}
+                >
+                  {selectedIds.length > 1 ? "批量整理 / 重命名" : "打开检查器"}
+                </Button>
               </span>
             ) : null}
 
@@ -2616,6 +2625,10 @@ function BatchInspector({
   const [tags, setTags] = React.useState<string[]>([]);
   const [confirmPurge, setConfirmPurge] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const [renamePrefix, setRenamePrefix] = React.useState("IMG_");
+  const [renameStart, setRenameStart] = React.useState("1");
+  const [renamePad, setRenamePad] = React.useState("3");
+  const [renaming, setRenaming] = React.useState(false);
 
   const ids = assets.map((asset) => asset.id);
   const projectOptions = projects.filter((item) => !item.isDeleted);
@@ -2635,6 +2648,40 @@ function BatchInspector({
       description:
         text.length > 220 ? `${text.slice(0, 220)}…` : text,
     });
+  }
+
+  /** 批量重命名文件：磁盘改名 + 索引同步；已存在的同名文件拒绝覆盖并计入失败。 */
+  async function renameSelected() {
+    if (renaming || assets.length === 0) return;
+    setRenaming(true);
+    try {
+      const pad = Math.min(Math.max(Number(renamePad) || 3, 1), 6);
+      const start = Math.max(Number(renameStart) || 1, 0);
+      const result = await assetVaultStore.renameAssetsWithFiles(ids, {
+        prefix: renamePrefix,
+        start,
+        pad,
+      });
+      notify({
+        title: `已重命名 ${result.renamed} 个文件${
+          result.failures.length > 0 ? `，失败 ${result.failures.length}` : ""
+        }`,
+        description:
+          result.failures.length > 0
+            ? result.failures.slice(0, 3).join("；")
+            : `示例：${renamePrefix}${String(start).padStart(pad, "0")}.*（扩展名保持不变，别名的展示名不受影响）`,
+        destructive: result.failures.length > 0,
+      });
+      onDone();
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "批量重命名失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setRenaming(false);
+    }
   }
 
   /** Phase 3：批量恢复（移动过的文件移回原路径）。 */
@@ -2703,6 +2750,48 @@ function BatchInspector({
         title={`已选 ${assets.length} 项`}
         description="批量修改会立刻写入本地索引；未选择的字段保持不变。"
       />
+
+      <div>
+        <InspectorLabel>批量重命名文件</InspectorLabel>
+        <div className="flex items-center gap-2">
+          <Input
+            value={renamePrefix}
+            onChange={(event) => setRenamePrefix(event.target.value)}
+            placeholder="前缀，如 IMG_"
+            aria-label="重命名前缀"
+            className="h-8 flex-1 text-xs"
+          />
+          <Input
+            value={renameStart}
+            onChange={(event) =>
+              setRenameStart(event.target.value.replace(/\D/g, ""))
+            }
+            aria-label="起始序号"
+            className="num h-8 w-14 text-center text-xs"
+          />
+          <Select value={renamePad} onValueChange={setRenamePad}>
+            <SelectTrigger className="h-8 w-16 text-xs" aria-label="序号位数">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="2">2 位</SelectItem>
+              <SelectItem value="3">3 位</SelectItem>
+              <SelectItem value="4">4 位</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Button
+          variant="outline"
+          className="mt-2 h-8 w-full text-xs"
+          disabled={renaming}
+          onClick={() => void renameSelected()}
+        >
+          {renaming ? "重命名中…" : `按此规则重命名 ${assets.length} 个文件`}
+        </Button>
+        <p className="mt-1 text-2xs text-muted-foreground">
+          磁盘文件名与索引一起改；同名文件已存在时该条失败，不覆盖。
+        </p>
+      </div>
 
       <div>
         <InspectorLabel>批量改角色</InspectorLabel>
