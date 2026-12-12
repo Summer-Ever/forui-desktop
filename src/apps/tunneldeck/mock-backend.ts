@@ -6,6 +6,7 @@
  * 增加连接数，以便把行状态、轮询与日志页跑通。
  */
 import { newId, newUuid } from "./ids";
+import { yamlFileName } from "./config-export";
 import {
   loadSettings,
   loadTunnels,
@@ -688,18 +689,19 @@ export function createMockBackend(): TunnelDeckBackend {
     id: string,
     destDir: string,
     content: string,
+    fileName?: string,
   ): Promise<ConfigYaml> {
     advance();
     const tunnel = tunnels.find((item) => item.id === id);
     if (!tunnel) return Promise.reject(new Error("隧道不存在或已被删除"));
     const body = content.trim().length > 0 ? content : mockYaml(tunnel);
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const name = fileName?.trim() || yamlFileName(tunnel.name);
     const dir = destDir.replace(/[\\/]+$/, "");
     return Promise.resolve({
       path: tunnel.configPath,
       content: body,
       lines: countConfigLines(body),
-      exportedPath: `${dir}\\${tunnel.name}-${stamp}.yml`,
+      exportedPath: `${dir}\\${name}`,
     });
   }
 

@@ -11,6 +11,11 @@
  * - 图片缩放：滚轮以指针为中心（0.25x–8x）、拖拽平移（pointer events）、双击
  *   切换 1x/2x、「1:1」与「适应窗口」；百分比显示在工具栏。
  * - 信息栏：文件名 / 尺寸 / 大小 / 修改时间 / 完整路径 + 复制路径 + 资源管理器。
+ *
+ * Phase 5：
+ * - 缩放分成 `fit` / `manual` 两种模式：resize / 侧栏开合后 fit 重算比例，
+ *   manual 保持用户比例（只把平移量夹回可视范围），不再被 fit 覆盖。
+ * - 大图 / 视频读取期间给骨架、深色占位与「正在读取 N MB…」进度文案。
  */
 
 import * as React from "react";
@@ -21,10 +26,12 @@ import {
   ExternalLink,
   FileWarning,
   FolderOpen,
+  Loader2,
   X,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { notify } from "@/lib/notify";
 
@@ -64,6 +71,13 @@ interface DragState {
   originX: number;
   originY: number;
 }
+
+/**
+ * 缩放模式：
+ * - `fit`：跟随视口重算「适应窗口」比例（窗口 resize / 侧栏开合时重算）；
+ * - `manual`：用户用 1:1 / 双击 / 滚轮指定的比例，resize 后保持，只把平移量夹回。
+ */
+type ZoomMode = "fit" | "manual";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -118,6 +132,7 @@ export function PreviewLightbox({
     height: 0,
   });
   const [zoom, setZoom] = React.useState<ZoomState>({ scale: 1, x: 0, y: 0 });
+  const [zoomMode, setZoomMode] = React.useState<ZoomMode>("fit");
   const [fitScale, setFitScale] = React.useState(1);
   const [dragging, setDragging] = React.useState(false);
 
@@ -164,9 +179,10 @@ export function PreviewLightbox({
     };
   }, [asset]);
 
-  // 换图（含上一张/下一张）时把缩放与平移复位，避免带着上一张的视口状态。
+  // 换图（含上一张/下一张）时把缩放与平移复位，并回到「适应窗口」模式。
   React.useEffect(() => {
     setZoom({ scale: 1, x: 0, y: 0 });
+    setZoomMode("fit");
     setNatural(null);
     dragRef.current = null;
     setDragging(false);
@@ -186,6 +202,8 @@ export function PreviewLightbox({
   }, [asset?.id, src]);
 
   // 自然尺寸 + 视口 → 「适应窗口」比例；首次解码完成即进入适应窗口。
+  // fit 模式：窗口 resize / 侧栏开合后重算比例（百分比随视口变化，预期行为）；
+  // manual 模式：保留用户指定的比例，只把平移偏移夹回新的可视范围。
   React.useEffect(() => {
     if (!natural || viewport.width <= 0 || viewport.height <= 0) return;
     const fit = Math.min(
@@ -194,8 +212,12 @@ export function PreviewLightbox({
     );
     const next = Math.max(MIN_FIT_SCALE, Math.min(1, fit));
     setFitScale(next);
-    setZoom({ scale: next, x: 0, y: 0 });
-  }, [natural, viewport.width, viewport.height]);
+    if (zoomMode === "fit") {
+      setZoom({ scale: next, x: 0, y: 0 });
+    } else {
+      setZoom((previous) => clampOffset(previous, natural, viewport));
+    }
+  }, [natural, viewport.width, viewport.height, zoomMode]);
 
   // 滚轮缩放：React 的合成 wheel 在根节点上是 passive 的，这里挂原生监听以便
   // preventDefault（否则滚轮会连带滚动背后的页面）。
@@ -204,6 +226,8 @@ export function PreviewLightbox({
     if (!element || !isImage || !src) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      // 滚轮即用户手动比例：resize 后不再跟着视口重算。
+      setZoomMode("manual");
       const rect = element.getBoundingClientRect();
       // 指针相对视口中心的位置；缩放时这个点保持不动。
       const qx = event.clientX - (rect.left + rect.width / 2);
@@ -228,7 +252,8 @@ export function PreviewLightbox({
     return () => element.removeEventListener("wheel", onWheel);
   }, [isImage, src, natural, viewport]);
 
-  function zoomTo(scale: number) {
+  function zoomTo(scale: number, mode: ZoomMode) {
+    setZoomMode(mode);
     setZoom(
       clampOffset(
         { scale: clamp(scale, MIN_ZOOM, MAX_ZOOM), x: 0, y: 0 },
@@ -240,7 +265,7 @@ export function PreviewLightbox({
 
   function handleDoubleClick() {
     if (!isImage || !src) return;
-    zoomTo(zoom.scale > 1.5 ? 1 : 2);
+    zoomTo(zoom.scale > 1.5 ? 1 : 2, "manual");
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -327,7 +352,7 @@ export function PreviewLightbox({
                 size="sm"
                 aria-label="1:1 实际大小"
                 className="num h-6 px-1.5 text-2xs"
-                onClick={() => zoomTo(1)}
+                onClick={() => zoomTo(1, "manual")}
               >
                 1:1
               </Button>
@@ -336,7 +361,7 @@ export function PreviewLightbox({
                 size="sm"
                 aria-label="适应窗口"
                 className="h-6 px-1.5 text-2xs"
-                onClick={() => zoomTo(fitScale)}
+                onClick={() => zoomTo(fitScale, "fit")}
               >
                 适应窗口
               </Button>
@@ -344,6 +369,7 @@ export function PreviewLightbox({
                 className="num w-11 text-center text-2xs tabular-nums text-muted-foreground"
                 data-testid="av4-zoom-percent"
                 data-zoom={percent}
+                data-mode={zoomMode}
                 title="滚轮以指针为中心缩放，双击切换 1x / 2x"
               >
                 {percent}%
@@ -389,7 +415,27 @@ export function PreviewLightbox({
           onDoubleClick={handleDoubleClick}
         >
           {loading ? (
-            <p className="text-sm text-muted-foreground">正在读取文件…</p>
+            kind === "video" ? (
+              // 视频读取期间给深色占位，别让灯箱空白。
+              <div
+                data-testid="av5-video-loading"
+                className="flex aspect-video w-full max-w-2xl flex-col items-center justify-center gap-2 rounded-lg bg-black/85 text-xs text-white/70 shadow-lg"
+              >
+                <Loader2 className="size-5 animate-spin" />
+                <span className="num">正在读取 {formatBytes(asset.size)}…</span>
+              </div>
+            ) : (
+              <div
+                data-testid="av5-loading"
+                data-bytes={asset.size}
+                className="flex w-full max-w-md flex-col items-center gap-3"
+              >
+                <Skeleton className="h-44 w-full rounded-xl" />
+                <p className="num text-sm text-muted-foreground">
+                  正在读取 {formatBytes(asset.size)}…
+                </p>
+              </div>
+            )
           ) : src && kind === "image" ? (
             <img
               src={src}
@@ -419,10 +465,12 @@ export function PreviewLightbox({
               )}
             />
           ) : src && kind === "video" ? (
+            // data URL 已在内存里，先拿元数据即可画封面 / 时长，不必等整段解码。
             <video
               src={src}
               controls
               autoPlay
+              preload="metadata"
               className="max-h-full max-w-full rounded-lg shadow-lg"
             />
           ) : src && kind === "audio" ? (
@@ -433,7 +481,11 @@ export function PreviewLightbox({
               <audio src={src} controls autoPlay className="w-full" />
             </div>
           ) : (
-            <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border border-dashed border-border p-8 text-center">
+            <div
+              data-testid="av5-placeholder"
+              data-large={tooLarge ? "1" : "0"}
+              className="flex max-w-md flex-col items-center gap-3 rounded-xl border border-dashed border-border p-8 text-center"
+            >
               <FileWarning className="size-8 text-muted-foreground" />
               <p className="text-sm font-medium">
                 {canPlay
@@ -441,6 +493,10 @@ export function PreviewLightbox({
                     ? "文件超过 48MB，未内嵌预览"
                     : "浏览器预览环境无法读取本地文件"
                   : "该类型不支持内嵌预览"}
+              </p>
+              <p className="num text-xs text-muted-foreground">
+                文件大小 {formatBytes(asset.size)}
+                {tooLarge ? " · 超过 48MB 内嵌预览上限" : ""}
               </p>
               <p className="text-xs text-muted-foreground">{asset.path}</p>
               <Button
@@ -486,6 +542,15 @@ export function PreviewLightbox({
           <span className="num" data-testid="av4-info-dimensions">
             尺寸 {dimensions}
           </span>
+          {isImage && src && zoomMode === "manual" ? (
+            <span
+              className="num text-foreground"
+              data-testid="av5-zoom-percent"
+              data-zoom={percent}
+            >
+              缩放 {percent}%
+            </span>
+          ) : null}
           <span className="num">大小 {formatBytes(asset.size)}</span>
           <span className="num">修改 {formatDateTime(asset.modifiedAt)}</span>
           {duration ? <span className="num">时长 {duration}</span> : null}

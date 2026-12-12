@@ -415,14 +415,18 @@ pub async fn td_read_config_yaml(id: String) -> Result<ConfigYaml, String> {
     .await
 }
 
-/// 把配置原文导出成 `<destDir>/<隧道名>-<yyyymmdd>.yml`，返回真实落盘路径。
+/// 把配置原文导出成 `<destDir>/<fileName>.yml`，返回真实落盘路径。
 ///
 /// `content` 是前端刚读到的原文（保存用户看到的内容）；为空时回退到磁盘原文。
+/// `file_name` 由前端按本地时区生成（`<隧道名>-<yyyymmdd-HHmm>.yml`）：Rust 侧只有
+/// UTC 的 `iso_now()`，跨过 UTC 零点会写出「昨天」的文件名，所以本地时间必须由
+/// 前端给。缺省/清洗后为空时回退到旧的 `<隧道名>-<yyyymmdd>.yml`。
 #[tauri::command]
 pub async fn td_export_config(
     id: String,
     dest_dir: String,
     content: String,
+    file_name: Option<String>,
 ) -> Result<ConfigYaml, String> {
     run_blocking(move || {
         let mut state = store::deck()?;
@@ -441,7 +445,7 @@ pub async fn td_export_config(
         if dir.as_os_str().is_empty() {
             return Err("没有选择导出目录".to_string());
         }
-        write_config_export(&dir, &name, &body, source)
+        write_config_export(&dir, &name, &body, source, file_name.as_deref())
     })
     .await
 }
@@ -461,15 +465,17 @@ fn read_config_yaml(path: &str) -> Result<ConfigYaml, String> {
     })
 }
 
-/// `sanitize_file_name(隧道名)-yyyymmdd.yml`；同名不覆盖，追加 `-1`、`-2`。
+/// `<file_name>.yml`（缺省时 `sanitize_file_name(隧道名)-yyyymmdd.yml`）；
+/// 同名不覆盖，追加 `-1`、`-2`。
 fn write_config_export(
     dir: &Path,
     tunnel_name: &str,
     content: &str,
     source: ConfigYaml,
+    file_name: Option<&str>,
 ) -> Result<ConfigYaml, String> {
     fs::create_dir_all(dir).map_err(|err| format!("创建导出目录失败 {}: {err}", dir.display()))?;
-    let stem = format!("{}-{}", store::sanitize_file_name(tunnel_name), date_stamp());
+    let stem = export_stem(tunnel_name, file_name);
     let mut path = dir.join(format!("{stem}.yml"));
     let mut attempt = 1u32;
     while path.exists() {
@@ -485,6 +491,45 @@ fn write_config_export(
         exported_path: Some(path.to_string_lossy().into_owned()),
         ..source
     })
+}
+
+/// 把前端给的文件名收敛成可落盘的 stem。
+///
+/// 只取文件名部分（去掉用户/前端带上的目录），去掉 `.yml` / `.yaml` 后缀，
+/// 用 `sanitize_file_name` 清洗 Windows 非法字符，再去掉 Windows 不允许的
+/// 首尾点/空格；清洗后为空就回退到「隧道名-UTC 日期」，保证一定能写出文件。
+fn export_stem(tunnel_name: &str, file_name: Option<&str>) -> String {
+    let fallback = || {
+        format!(
+            "{}-{}",
+            store::sanitize_file_name(tunnel_name),
+            date_stamp()
+        )
+    };
+    let Some(raw) = file_name.map(str::trim).filter(|value| !value.is_empty()) else {
+        return fallback();
+    };
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    // Windows 不接受结尾的点和空格，先去掉再判断 `.yml` 后缀。
+    let base = base.trim().trim_end_matches(|ch: char| ch == '.' || ch == ' ');
+    let base = match base.rsplit_once('.') {
+        Some((head, ext))
+            if ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml") =>
+        {
+            head
+        }
+        _ => base,
+    };
+    let cleaned: String = store::sanitize_file_name(base)
+        .chars()
+        .take(120)
+        .collect();
+    let cleaned = cleaned.trim_matches(|ch: char| ch == '.' || ch == ' ' || ch == '_');
+    if cleaned.is_empty() {
+        fallback()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 /// `iso_now()` 前 8 位数字 → `yyyymmdd`（导出文件名按天命名）。
@@ -522,6 +567,13 @@ pub(crate) fn start_impl(
     // 手动/自启/重连拉起都表示「用户不再要求这条隧道停止」。
     state.user_stopped.remove(id);
     let index = store::find_tunnel(&state.tunnels, id)?;
+    // 引用模式（managed=false）的隧道进程由原 YAML 侧管理：UI 已禁用启动，
+    // 后端再兜一层，避免通过 IPC 直接拉起一条不受管的 cloudflared。
+    if !state.tunnels[index].managed {
+        return Err(
+            "引用模式隧道不支持从 TunnelDeck 启动：请在原 YAML 所在环境运行 cloudflared".into(),
+        );
+    }
     // 与 mock 语义一致：已在运行/启动中时幂等返回，不报错。
     if matches!(
         state.tunnels[index].state,
@@ -529,7 +581,7 @@ pub(crate) fn start_impl(
     ) {
         return Ok(state.tunnels[index].clone());
     }
-    // 只读（引用导入）的隧道允许启动，但凭据缺失时直接给可操作的错误，而不是让
+    // 托管隧道才走到这里；凭据缺失时直接给可操作的错误，而不是让
     // cloudflared 起一个连不上的空进程。
     if !store::credentials_exist(&state.tunnels[index].credentials_file) {
         let path = state.tunnels[index]
@@ -837,4 +889,57 @@ fn normalize_tunnel_uuid(value: Option<&str>) -> Result<Option<String>, String> 
         );
     }
     Ok(Some(text.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{export_stem, write_config_export, ConfigYaml};
+
+    fn sample() -> ConfigYaml {
+        ConfigYaml {
+            path: "C:/tmp/config.yml".to_string(),
+            lines: 1,
+            content: "tunnel: t\n".to_string(),
+            exported_path: None,
+        }
+    }
+
+    #[test]
+    fn export_stem_keeps_front_end_local_name() {
+        // 前端传入的本地时间文件名必须原样保留（Rust 侧只有 UTC）。
+        assert_eq!(
+            export_stem("默认配置", Some("默认配置-20261213-0615.yml")),
+            "默认配置-20261213-0615"
+        );
+        // 只取文件名部分、大小写不敏感地去后缀、清洗 Windows 非法字符。
+        assert_eq!(
+            export_stem("默认配置", Some(r"C:\tmp\evil:name?.YAML")),
+            "evil_name"
+        );
+        // 全部是非法/空白字符时回退到「隧道名-yyyymmdd」，不会写出空文件名。
+        let fallback = export_stem("默认配置", Some(" ...yml "));
+        assert!(fallback.starts_with("默认配置-"), "unexpected stem: {fallback}");
+        assert_eq!(fallback.chars().filter(char::is_ascii_digit).count(), 8);
+    }
+
+    #[test]
+    fn write_config_export_keeps_dedupe_suffix() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("td-export-test-{}-{stamp}", std::process::id()));
+        let name = Some("默认配置-20261213-0615.yml");
+        let first = write_config_export(&dir, "默认配置", "tunnel: t\n", sample(), name).unwrap();
+        let second = write_config_export(&dir, "默认配置", "tunnel: t\n", sample(), name).unwrap();
+        let first_path = first.exported_path.clone().unwrap();
+        let second_path = second.exported_path.clone().unwrap();
+        assert!(first_path.ends_with("默认配置-20261213-0615.yml"), "{first_path}");
+        assert!(
+            second_path.ends_with("默认配置-20261213-0615-1.yml"),
+            "{second_path}"
+        );
+        assert_eq!(std::fs::read_to_string(&first_path).unwrap(), "tunnel: t\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -577,7 +577,10 @@ export default function TunnelDeckTunnelsPage() {
           tunnel.state === "starting" ||
           tunnel.state === "stopping";
         const missingCredentials = tunnel.credentialsExists === false;
-        const startBlocked = missingCredentials && !isActive(tunnel.state);
+        // 引用模式（managed=false）的 cloudflared 生命周期归外部 YAML 持有者，
+        // 从 TunnelDeck 再拉一个进程会和外部启停互相打架（批量启停已按同一理由跳过）。
+        const referenceConfig = !tunnel.managed;
+        const startBlocked = referenceConfig || missingCredentials;
         return (
           <div className="flex items-center justify-end gap-1">
             <Button
@@ -585,14 +588,22 @@ export default function TunnelDeckTunnelsPage() {
               variant="ghost"
               size="icon"
               className="size-8"
-              disabled={busy || startBlocked}
-              aria-label={isActive(tunnel.state) ? "停止隧道" : "启动隧道"}
+              disabled={busy || (startBlocked && !isActive(tunnel.state))}
+              aria-label={
+                isActive(tunnel.state)
+                  ? "停止隧道"
+                  : referenceConfig
+                    ? "引用模式不支持从 TunnelDeck 启动"
+                    : "启动隧道"
+              }
               title={
                 isActive(tunnel.state)
                   ? "停止隧道"
-                  : startBlocked
-                    ? "凭据文件不存在，无法启动（详情页可查看路径）"
-                    : "启动隧道"
+                  : referenceConfig
+                    ? "引用模式只读：cloudflared 进程由外部管理，请在原 YAML 侧启动"
+                    : startBlocked
+                      ? "凭据文件不存在，无法启动（详情页可查看路径）"
+                      : "启动隧道"
               }
               onClick={() => {
                 // 停止走 requestStop（可能先弹确认框），启动仍然直接执行。

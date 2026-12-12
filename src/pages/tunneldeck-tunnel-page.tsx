@@ -68,6 +68,29 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Rust `read_config_yaml` 在文件不存在时返回的错误前缀。 */
+const MISSING_CONFIG_PREFIX = "配置文件缺失：";
+
+/**
+ * 把后端错误拆成「标题 + 描述」。
+ *
+ * `配置文件缺失：<path>` 单独成一种标题，避免原来 toast / 预览卡里
+ * 「读取配置失败」+「配置文件缺失：…」两行重复说同一件事。
+ */
+function configFailure(message: string): {
+  title: string;
+  description: string;
+} {
+  if (message.startsWith(MISSING_CONFIG_PREFIX)) {
+    return {
+      title: "配置文件缺失",
+      description:
+        message.slice(MISSING_CONFIG_PREFIX.length).trim() || "配置文件不存在",
+    };
+  }
+  return { title: "读取配置失败", description: message };
+}
+
 function isActive(state: TunnelRunState): boolean {
   return state === "running" || state === "starting";
 }
@@ -137,6 +160,9 @@ export default function TunnelDeckDetailPage() {
   const catchAll = tunnel?.catchAll?.trim() || "http_status:404";
   const catchAllError = validateCatchAll(catchAllDraft);
   const credentialsMissing = tunnel?.credentialsExists === false;
+  /** 引用模式（managed=false）：YAML 由外部持有，TunnelDeck 只读展示，不代管进程。 */
+  const referenceConfig = tunnel ? !tunnel.managed : false;
+  const configFailureInfo = configError ? configFailure(configError) : null;
 
   React.useEffect(() => {
     setEditingCatchAll(false);
@@ -213,8 +239,16 @@ export default function TunnelDeckDetailPage() {
       return next;
     } catch (error) {
       const message = errorText(error);
+      const failure = configFailure(message);
       setConfigError(message);
-      notify({ title: `${action}失败`, description: message, destructive: true });
+      notify({
+        // 缺文件只说「配置文件缺失 + 路径」，其余错误保留动作前缀。
+        title: message.startsWith(MISSING_CONFIG_PREFIX)
+          ? failure.title
+          : `${action}失败`,
+        description: failure.description,
+        destructive: true,
+      });
       return null;
     }
   }
@@ -259,6 +293,8 @@ export default function TunnelDeckDetailPage() {
         tunnel.id,
         target.dir,
         config.content,
+        // 文件名用本地时区（yyyyMMdd-HHmm），避免 UTC 跨日写出「昨天」的文件。
+        yamlFileName(tunnel.name),
       );
       setConfigYaml(result);
       notify({
@@ -533,12 +569,18 @@ export default function TunnelDeckDetailPage() {
               type="button"
               variant={isActive(tunnel.state) ? "destructive" : "default"}
               disabled={
-                busy || (credentialsMissing && !isActive(tunnel.state))
+                busy ||
+                (!isActive(tunnel.state) &&
+                  (credentialsMissing || referenceConfig))
               }
               title={
-                credentialsMissing && !isActive(tunnel.state)
-                  ? "凭据文件不存在，无法启动"
-                  : undefined
+                isActive(tunnel.state)
+                  ? "停止隧道"
+                  : referenceConfig
+                    ? "引用模式只读：cloudflared 进程由外部管理，请在原 YAML 侧启动"
+                    : credentialsMissing
+                      ? "凭据文件不存在，无法启动"
+                      : undefined
               }
               onClick={() => void runToggle()}
             >
@@ -582,8 +624,8 @@ export default function TunnelDeckDetailPage() {
           }
           description={
             tunnel.importedFrom
-              ? `配置仍由 ${tunnel.importedFrom} 持有：TunnelDeck 只读取并启动它，改名/改规则请直接编辑原 YAML；从列表删除只会移除这条记录，原文件与凭据不受影响。`
-              : "它来自 ~/.cloudflared/config.yml 或外部 YAML。TunnelDeck 不会改写它的文件；如需完整管理，请新建托管隧道。"
+              ? `配置仍由 ${tunnel.importedFrom} 持有：TunnelDeck 只读取它、不代管进程（启动按钮已禁用，请直接运行原 YAML）；改名/改规则请直接编辑原文件；从列表删除只会移除这条记录，原文件与凭据不受影响。`
+              : "它来自 ~/.cloudflared/config.yml 或外部 YAML。TunnelDeck 不会改写它的文件，也不会代管 cloudflared 进程；如需完整管理，请新建托管隧道。"
           }
         />
       )}
@@ -950,11 +992,11 @@ export default function TunnelDeckDetailPage() {
             </div>
           </CardHeader>
           <CardContent className="p-4 pt-2">
-            {configError ? (
+            {configError && configFailureInfo ? (
               <Alert
                 variant="destructive"
-                title="配置文件缺失"
-                description={configError}
+                title={configFailureInfo.title}
+                description={configFailureInfo.description}
               />
             ) : loadingConfig && !configYaml ? (
               <p className="text-xs text-muted-foreground">读取配置文件…</p>

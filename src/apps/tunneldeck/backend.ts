@@ -60,11 +60,16 @@ export interface TunnelDeckBackend {
   exportLogs(id: string, content: string): Promise<LogExportResult>;
   /** 读取隧道 configPath 的磁盘原文（引用模式＝原文件，托管模式＝托管 yml）。 */
   readConfigYaml(id: string): Promise<ConfigYaml>;
-  /** 导出 YAML 到 `destDir\<隧道名>-<yyyymmdd>.yml`，返回真实落盘路径。 */
+  /**
+   * 导出 YAML 到 `destDir\<fileName>`，返回真实落盘路径。
+   * `fileName` 由前端按本地时区生成（`<隧道名>-<yyyyMMdd-HHmm>.yml`）；
+   * 缺省时后端回退到 `<隧道名>-<UTC yyyymmdd>.yml`。
+   */
   exportConfig(
     id: string,
     destDir: string,
     content: string,
+    fileName?: string,
   ): Promise<ConfigYaml>;
 }
 
@@ -133,8 +138,8 @@ function withMockFallback(
     exportLogs: (id, content) =>
       run((backend) => backend.exportLogs(id, content)),
     readConfigYaml: (id) => run((backend) => backend.readConfigYaml(id)),
-    exportConfig: (id, destDir, content) =>
-      run((backend) => backend.exportConfig(id, destDir, content)),
+    exportConfig: (id, destDir, content, fileName) =>
+      run((backend) => backend.exportConfig(id, destDir, content, fileName)),
   };
 }
 

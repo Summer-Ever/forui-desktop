@@ -22,14 +22,33 @@ export async function chooseExportTarget(): Promise<ExportTarget> {
   return picked ? { kind: "dir", dir: picked } : { kind: "cancelled" };
 }
 
+/** Windows 文件名里不允许出现的字符（与 Rust `sanitize_file_name` 对齐）。 */
+const UNSAFE_FILE_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
+
 /**
- * `<隧道名>-<yyyymmdd>.yml`，与 Rust `td_export_config` 的命名保持一致；
- * 浏览器预览的下载文件名也走这里，避免两边规则漂移。
+ * 本地时间戳 `yyyyMMdd-HHmm`。
+ *
+ * 导出文件名按**本地时区**命名：Rust 侧只有 UTC（`iso_now()`），北京时间
+ * 凌晨 0–8 点会让 UTC 日期停在昨天，导出文件名就和用户看到的日期对不上。
+ * 所以时间戳由前端生成后随命令传给 Rust。
+ */
+export function localFileNameStamp(date: Date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const day = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+  return `${day}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+/**
+ * `<隧道名>-<本地 yyyyMMdd-HHmm>.yml`。
+ *
+ * Rust `td_export_config` 收到 fileName 后会再清洗非法字符并去重（同名追加
+ * `-1`、`-2`）；这里是给用户看的名字，浏览器的下载分支也走它，避免两边规则漂移。
  */
 export function yamlFileName(tunnelName: string): string {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const safe = tunnelName.replace(/[\\/:*?"<>|]/g, "-").trim() || "tunnel";
-  return `${safe}-${stamp}.yml`;
+  const safe =
+    tunnelName.replace(UNSAFE_FILE_CHARS, "-").trim().replace(/[. ]+$/, "") ||
+    "tunnel";
+  return `${safe}-${localFileNameStamp()}.yml`;
 }
 
 /** 浏览器预览里把 YAML 当文件下载（Tauri 宿主不走这条路）。 */

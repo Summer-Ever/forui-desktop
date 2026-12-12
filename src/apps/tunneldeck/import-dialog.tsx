@@ -3,7 +3,7 @@
  *
  * 打开时调用 `td_scan_legacy_configs` 扫描 `%USERPROFILE%\.cloudflared` 与
  * `%APPDATA%`/`%LOCALAPPDATA%` 下的 `config*.yml`；主配置默认勾选，备份默认
- * 不勾选。模式二选一：复制成托管配置（可编辑），或引用原文件（只读启动）。
+ * 不勾选。模式二选一：复制成托管配置（可编辑、可启停），或引用原文件（只读；启动请在原 YAML 侧）。
  */
 import * as React from "react";
 import {
@@ -40,7 +40,7 @@ const MODE_OPTIONS = [
 
 const MODE_HINT: Record<ImportMode, string> = {
   copy: "把 YAML 复制到 TunnelDeck 数据目录，导入后可编辑、可删除；原文件保持不变。",
-  reference: "直接读取 cloudflared 目录中的原文件，只读展示与启动；不支持编辑/删除。",
+  reference: "直接读取 cloudflared 目录中的原文件：只读展示，不能在 TunnelDeck 内编辑/启动/删除；cloudflared 进程由原 YAML 侧管理。",
 };
 
 function errorText(error: unknown): string {

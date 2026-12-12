@@ -304,13 +304,14 @@ export const tunnelDeckActions = {
     return getBackend().readConfigYaml(id);
   },
 
-  /** 把 YAML 写到 destDir\<name>-<yyyymmdd>.yml。 */
+  /** 把 YAML 写到 destDir\<fileName>（缺省 <name>-<UTC yyyymmdd>.yml）。 */
   async exportConfig(
     id: string,
     destDir: string,
     content: string,
+    fileName?: string,
   ): Promise<ConfigYaml> {
-    return getBackend().exportConfig(id, destDir, content);
+    return getBackend().exportConfig(id, destDir, content, fileName);
   },
 };
 
