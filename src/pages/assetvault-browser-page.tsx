@@ -158,6 +158,8 @@ const SORT_OPTIONS = (Object.keys(SORT_FIELD_LABEL) as SortField[]).map(
 
 const NONE_VALUE = "__none__";
 const KEEP_VALUE = "__keep__";
+/** 拖拽资产到左侧项目时携带的载荷类型（自定义 MIME，避免与系统文件拖入冲突）。 */
+const ASSET_DRAG_MIME = "application/x-forui-asset-ids";
 
 /** Phase 2：分组视图里的一组资产。 */
 interface AssetGroup {
@@ -259,6 +261,8 @@ export function AssetVaultBrowserPage() {
     () => new Set(),
   );
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  /** 正在拖拽经过的项目节点 id（用于高亮投放目标）。 */
+  const [dropProjectId, setDropProjectId] = React.useState<string | null>(null);
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [previewId, setPreviewId] = React.useState<string | null>(null);
@@ -422,6 +426,38 @@ export function AssetVaultBrowserPage() {
       setActiveId(selectedIds[selectedIds.length - 1] ?? null);
     }
   }, [activeAsset, inspectorOpen, selectedIds]);
+
+  /**
+   * 把拖拽中的资产批量归入某个项目（拖到左侧项目节点上触发）。
+   * 拖拽载荷来自卡片/列表行：选中多条时整批，未选中时单条。
+   */
+  function handleAssetsDropToProject(
+    project: Project,
+    event: React.DragEvent,
+  ) {
+    setDropProjectId(null);
+    const raw = event.dataTransfer.getData(ASSET_DRAG_MIME);
+    if (!raw) return;
+    event.preventDefault();
+    let ids: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        ids = parsed.filter((value): value is string => typeof value === "string");
+      }
+    } catch {
+      return;
+    }
+    if (ids.length === 0) return;
+    const changed = assetVaultStore.setAssetsProject(ids, project.id);
+    notify({
+      title: changed > 0 ? `已归入「${project.name}」` : "归属没有变化",
+      description:
+        changed > 0
+          ? `${changed} 项资产已移动到该项目`
+          : "拖拽的资产本来就在这个项目里",
+    });
+  }
 
   function openInspector(asset: Asset, additive: boolean) {
     setActiveId(asset.id);
@@ -1229,11 +1265,36 @@ export function AssetVaultBrowserPage() {
                         setSmartView("all");
                         setLimit(PAGE_SIZE);
                       }}
+                      onDragOver={(event) => {
+                        if (!event.dataTransfer.types.includes(ASSET_DRAG_MIME)) {
+                          return;
+                        }
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        setDropProjectId(project.id);
+                      }}
+                      onDragLeave={(event) => {
+                        if (
+                          event.currentTarget.contains(
+                            event.relatedTarget as Node | null,
+                          )
+                        ) {
+                          return;
+                        }
+                        setDropProjectId((current) =>
+                          current === project.id ? null : current,
+                        );
+                      }}
+                      onDrop={(event) =>
+                        handleAssetsDropToProject(project, event)
+                      }
                       className={cn(
                         "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-sm transition-colors",
                         active
                           ? "bg-secondary font-medium text-foreground"
                           : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
+                        dropProjectId === project.id &&
+                          "bg-secondary/80 ring-1 ring-foreground/40",
                       )}
                     >
                       {hasChildren && isExpanded ? (
@@ -1663,6 +1724,11 @@ export function AssetVaultBrowserPage() {
                                     library.projects,
                                     asset.projectId,
                                   )}
+                                  dragIds={
+                                    selectedSet.has(asset.id)
+                                      ? selectedIds
+                                      : [asset.id]
+                                  }
                                   menuItems={contextMenuFor(asset)}
                                   onActivate={(event) =>
                                     activateAsset(asset, event)
@@ -1681,6 +1747,11 @@ export function AssetVaultBrowserPage() {
                               density={density}
                               root={library.settings.root}
                               selectedSet={selectedSet}
+                              dragIdsFor={(asset) =>
+                                selectedSet.has(asset.id)
+                                  ? selectedIds
+                                  : [asset.id]
+                              }
                               activeId={activeId}
                               projects={library.projects}
                               sortField={sortField}
@@ -1736,6 +1807,9 @@ export function AssetVaultBrowserPage() {
                     selected={selectedSet.has(asset.id)}
                     active={activeId === asset.id}
                     projectName={projectNameOf(library.projects, asset.projectId)}
+                    dragIds={
+                      selectedSet.has(asset.id) ? selectedIds : [asset.id]
+                    }
                     menuItems={contextMenuFor(asset)}
                     onActivate={(event) => activateAsset(asset, event)}
                     onPreview={() => openPreview(asset)}
@@ -1752,6 +1826,9 @@ export function AssetVaultBrowserPage() {
                 density={density}
                 root={library.settings.root}
                 selectedSet={selectedSet}
+                dragIdsFor={(asset) =>
+                  selectedSet.has(asset.id) ? selectedIds : [asset.id]
+                }
                 activeId={activeId}
                 projects={library.projects}
                 sortField={sortField}
@@ -2037,6 +2114,7 @@ function AssetGridCard({
   selected,
   active,
   projectName,
+  dragIds,
   menuItems,
   onActivate,
   onPreview,
@@ -2048,6 +2126,7 @@ function AssetGridCard({
   selected: boolean;
   active: boolean;
   projectName: string | null;
+  dragIds: readonly string[];
   menuItems: ContextMenuItem[];
   onActivate: (event: React.MouseEvent) => void;
   onPreview: () => void;
@@ -2062,6 +2141,14 @@ function AssetGridCard({
         role="button"
         tabIndex={-1}
         data-asset-id={asset.id}
+        draggable
+        onDragStart={(event) => {
+          event.dataTransfer.setData(
+            ASSET_DRAG_MIME,
+            JSON.stringify(dragIds),
+          );
+          event.dataTransfer.effectAllowed = "move";
+        }}
         aria-pressed={selected}
         aria-current={active ? "true" : undefined}
         onClick={(event) => onActivate(event)}
@@ -2178,6 +2265,7 @@ function AssetList({
   onPreview,
   onSelectAll,
   onToggleSelect,
+  dragIdsFor,
 }: {
   assets: readonly Asset[];
   density: Density;
@@ -2193,6 +2281,7 @@ function AssetList({
   onPreview: (asset: Asset) => void;
   onSelectAll: (select: boolean) => void;
   onToggleSelect: (asset: Asset) => void;
+  dragIdsFor: (asset: Asset) => readonly string[];
 }) {
   const rowHeight =
     density === "compact" ? "h-9" : density === "relaxed" ? "h-14" : "h-11";
@@ -2246,6 +2335,14 @@ function AssetList({
               role="button"
               tabIndex={-1}
               data-asset-id={asset.id}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.setData(
+                  ASSET_DRAG_MIME,
+                  JSON.stringify(dragIdsFor(asset)),
+                );
+                event.dataTransfer.effectAllowed = "move";
+              }}
               aria-pressed={selectedSet.has(asset.id)}
               aria-current={activeId === asset.id ? "true" : undefined}
               onClick={(event) => onActivate(asset, event)}
