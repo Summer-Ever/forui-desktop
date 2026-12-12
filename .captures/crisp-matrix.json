@@ -1,0 +1,170 @@
+[
+  {
+    "fontScale": 1,
+    "uiScale": 1,
+    "zoom": 1,
+    "dpr": 1,
+    "deviceFactor": 1,
+    "hairline": 1,
+    "textSizes": [
+      11,
+      12,
+      14,
+      16,
+      18,
+      24
+    ],
+    "fsSm": "14px",
+    "fsMd": "16px",
+    "shots": "crisp-f100-u100.png"
+  },
+  {
+    "fontScale": 1,
+    "uiScale": 1.25,
+    "zoom": 1.25,
+    "dpr": 1,
+    "deviceFactor": 1.25,
+    "hairline": 0.8,
+    "textSizes": [
+      11.2,
+      12,
+      14.4,
+      16,
+      18.4,
+      24
+    ],
+    "fsSm": "14.4px",
+    "fsMd": "16px",
+    "shots": "crisp-f100-u125.png"
+  },
+  {
+    "fontScale": 1,
+    "uiScale": 1.5,
+    "zoom": 1.5,
+    "dpr": 1,
+    "deviceFactor": 1.5,
+    "hairline": 1.3333,
+    "textSizes": [
+      12,
+      14,
+      16,
+      18,
+      24
+    ],
+    "fsSm": "14px",
+    "fsMd": "16px",
+    "shots": "crisp-f100-u150.png"
+  },
+  {
+    "fontScale": 1.1,
+    "uiScale": 1,
+    "zoom": 1,
+    "dpr": 1,
+    "deviceFactor": 1,
+    "hairline": 1,
+    "textSizes": [
+      12,
+      13,
+      15,
+      18,
+      20,
+      26
+    ],
+    "fsSm": "15px",
+    "fsMd": "18px",
+    "shots": "crisp-f110-u100.png"
+  },
+  {
+    "fontScale": 1.1,
+    "uiScale": 1.25,
+    "zoom": 1.25,
+    "dpr": 1,
+    "deviceFactor": 1.25,
+    "hairline": 0.8,
+    "textSizes": [
+      12,
+      13.6,
+      15.2,
+      17.6,
+      20,
+      26.4
+    ],
+    "fsSm": "15.2px",
+    "fsMd": "17.6px",
+    "shots": "crisp-f110-u125.png"
+  },
+  {
+    "fontScale": 1.1,
+    "uiScale": 1.5,
+    "zoom": 1.5,
+    "dpr": 1,
+    "deviceFactor": 1.5,
+    "hairline": 1.3333,
+    "textSizes": [
+      13.3333,
+      15.3333,
+      17.3333,
+      20,
+      26.6667
+    ],
+    "fsSm": "15.3333px",
+    "fsMd": "17.3333px",
+    "shots": "crisp-f110-u150.png"
+  },
+  {
+    "fontScale": 1.28,
+    "uiScale": 1,
+    "zoom": 1,
+    "dpr": 1,
+    "deviceFactor": 1,
+    "hairline": 1,
+    "textSizes": [
+      14,
+      15,
+      18,
+      20,
+      23,
+      31
+    ],
+    "fsSm": "18px",
+    "fsMd": "20px",
+    "shots": "crisp-f128-u100.png"
+  },
+  {
+    "fontScale": 1.28,
+    "uiScale": 1.25,
+    "zoom": 1.25,
+    "dpr": 1,
+    "deviceFactor": 1.25,
+    "hairline": 0.8,
+    "textSizes": [
+      14.4,
+      15.2,
+      17.6,
+      20.8,
+      23.2,
+      30.4
+    ],
+    "fsSm": "17.6px",
+    "fsMd": "20.8px",
+    "shots": "crisp-f128-u125.png"
+  },
+  {
+    "fontScale": 1.28,
+    "uiScale": 1.5,
+    "zoom": 1.5,
+    "dpr": 1,
+    "deviceFactor": 1.5,
+    "hairline": 1.3333,
+    "textSizes": [
+      15.3333,
+      18,
+      20.6667,
+      23.3333,
+      30.6667
+    ],
+    "fsSm": "18px",
+    "fsMd": "20.6667px",
+    "shots": "crisp-f128-u150.png"
+  }
+]

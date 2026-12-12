@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Inline SVG favicon: keeps the browser tab quiet without a 404 on
+         /favicon.ico and matches the sidebar "Layers" mark. -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z'/%3E%3Cpath d='m6.08 9.5-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59'/%3E%3Cpath d='m6.08 14.5-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59'/%3E%3C/svg%3E"
+    />
+    <!-- First-paint appearance: written before React mounts so the accent and
+         the typefaces never flash the defaults for a frame. -->
+    <script>
+      (function () {
+        var root = document.documentElement;
+        function read(key, fallback) {
+          try {
+            return window.localStorage.getItem("forui." + key) || fallback;
+          } catch (error) {
+            return fallback;
+          }
+        }
+        root.dataset.accent = read("accent", "neutral");
+        root.dataset.fontUi = read("fontUi", "system");
+        root.dataset.fontHeading = read("fontHeading", "serif");
+      })();
+    </script>
+    <title>Forui Desktop</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,2779 @@
+{
+  "base": "http://localhost:1420/",
+  "results": [
+    {
+      "name": "overview-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-1024x600",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-1024x600.png",
+      "viewport": "1024x600",
+      "hash": "overview",
+      "innerWidth": 1024,
+      "innerHeight": 600,
+      "dpr": 1,
+      "scrollWidth": 1024,
+      "clientWidth": 1024,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 952,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 986,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1020,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-900x500",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-900x500.png",
+      "viewport": "900x500",
+      "hash": "overview",
+      "innerWidth": 900,
+      "innerHeight": 500,
+      "dpr": 1,
+      "scrollWidth": 900,
+      "clientWidth": 900,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 828,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 862,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 896,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-760x520",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-760x520.png",
+      "viewport": "760x520",
+      "hash": "overview",
+      "innerWidth": 760,
+      "innerHeight": 520,
+      "dpr": 1,
+      "scrollWidth": 760,
+      "clientWidth": 760,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 688,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 722,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 756,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-noframebar-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-noframebar-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-noframebar-860x560",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-noframebar-860x560.png",
+      "viewport": "860x560",
+      "hash": "overview",
+      "innerWidth": 860,
+      "innerHeight": 560,
+      "dpr": 1,
+      "scrollWidth": 860,
+      "clientWidth": 860,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 788,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 822,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 856,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "workspace-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\workspace-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "workspace",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 77,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 工作区"
+    },
+    {
+      "name": "workspace-900x500",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\workspace-900x500.png",
+      "viewport": "900x500",
+      "hash": "workspace",
+      "innerWidth": 900,
+      "innerHeight": 500,
+      "dpr": 1,
+      "scrollWidth": 900,
+      "clientWidth": 900,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 77,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 828,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 862,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 896,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 工作区"
+    },
+    {
+      "name": "workspace-760x520",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\workspace-760x520.png",
+      "viewport": "760x520",
+      "hash": "workspace",
+      "innerWidth": 760,
+      "innerHeight": 520,
+      "dpr": 1,
+      "scrollWidth": 760,
+      "clientWidth": 760,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 50,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": null,
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 688,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 722,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 756,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 工作区"
+    },
+    {
+      "name": "settings-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\settings-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "settings",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 127,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 设置"
+    },
+    {
+      "name": "settings-1024x600",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\settings-1024x600.png",
+      "viewport": "1024x600",
+      "hash": "settings",
+      "innerWidth": 1024,
+      "innerHeight": 600,
+      "dpr": 1,
+      "scrollWidth": 1024,
+      "clientWidth": 1024,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 127,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 952,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 986,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1020,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 设置"
+    },
+    {
+      "name": "settings-900x500",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\settings-900x500.png",
+      "viewport": "900x500",
+      "hash": "settings",
+      "innerWidth": 900,
+      "innerHeight": 500,
+      "dpr": 1,
+      "scrollWidth": 900,
+      "clientWidth": 900,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 127,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 828,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 862,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 896,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 设置"
+    },
+    {
+      "name": "settings-760x520",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\settings-760x520.png",
+      "viewport": "760x520",
+      "hash": "settings",
+      "innerWidth": 760,
+      "innerHeight": 520,
+      "dpr": 1,
+      "scrollWidth": 760,
+      "clientWidth": 760,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 100,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 688,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 722,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 756,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 设置"
+    },
+    {
+      "name": "overview-system-dark",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-system-dark.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": true,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "diagnostics-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "diagnostics",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 50,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "diagnostics-1024x600",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-1024x600.png",
+      "viewport": "1024x600",
+      "hash": "diagnostics",
+      "innerWidth": 1024,
+      "innerHeight": 600,
+      "dpr": 1,
+      "scrollWidth": 1024,
+      "clientWidth": 1024,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 50,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 952,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 986,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1020,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "diagnostics-900x500",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-900x500.png",
+      "viewport": "900x500",
+      "hash": "diagnostics",
+      "innerWidth": 900,
+      "innerHeight": 500,
+      "dpr": 1,
+      "scrollWidth": 900,
+      "clientWidth": 900,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 50,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 828,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 862,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 896,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "diagnostics-760x520",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-760x520.png",
+      "viewport": "760x520",
+      "hash": "diagnostics",
+      "innerWidth": 760,
+      "innerHeight": 520,
+      "dpr": 1,
+      "scrollWidth": 760,
+      "clientWidth": 760,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 23,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 688,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 722,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 756,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "diagnostics-860x560",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-860x560.png",
+      "viewport": "860x560",
+      "hash": "diagnostics",
+      "innerWidth": 860,
+      "innerHeight": 560,
+      "dpr": 1,
+      "scrollWidth": 860,
+      "clientWidth": 860,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 23,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 788,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 822,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 856,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "about-1280x720",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-1280x720.png",
+      "viewport": "1280x720",
+      "hash": "about",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 110,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "about-1024x600",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-1024x600.png",
+      "viewport": "1024x600",
+      "hash": "about",
+      "innerWidth": 1024,
+      "innerHeight": 600,
+      "dpr": 1,
+      "scrollWidth": 1024,
+      "clientWidth": 1024,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 110,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 952,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 986,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1020,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "about-900x500",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-900x500.png",
+      "viewport": "900x500",
+      "hash": "about",
+      "innerWidth": 900,
+      "innerHeight": 500,
+      "dpr": 1,
+      "scrollWidth": 900,
+      "clientWidth": 900,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 110,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 828,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 862,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 896,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "about-760x520",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-760x520.png",
+      "viewport": "760x520",
+      "hash": "about",
+      "innerWidth": 760,
+      "innerHeight": 520,
+      "dpr": 1,
+      "scrollWidth": 760,
+      "clientWidth": 760,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 83,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 688,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 722,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 756,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "about-860x560",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-860x560.png",
+      "viewport": "860x560",
+      "hash": "about",
+      "innerWidth": 860,
+      "innerHeight": 560,
+      "dpr": 1,
+      "scrollWidth": 860,
+      "clientWidth": 860,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 83,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 788,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 822,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 856,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "diagnostics-dark",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-dark.png",
+      "viewport": "1280x720",
+      "hash": "diagnostics",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 50,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": true,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 诊断"
+    },
+    {
+      "name": "about-dark",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\about-dark.png",
+      "viewport": "1280x720",
+      "hash": "about",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18
+      ],
+      "sampledCount": 110,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 0,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": null,
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": true,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 关于"
+    },
+    {
+      "name": "diagnostics-filtered",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\diagnostics-filtered.png",
+      "viewport": "1280x720",
+      "hash": "diagnostics"
+    },
+    {
+      "name": "error-boundary",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\error-boundary.png",
+      "viewport": "1280x720",
+      "hash": "diagnostics"
+    },
+    {
+      "name": "command-palette",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\command-palette.png",
+      "viewport": "1280x720",
+      "hash": "overview"
+    },
+    {
+      "name": "command-palette-filtered",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\command-palette-filtered.png",
+      "viewport": "1280x720",
+      "hash": "overview"
+    },
+    {
+      "name": "sidebar-drag-380",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\sidebar-drag-380.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 380,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "sidebar-drag-200",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\sidebar-drag-200.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 200,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "sidebar-collapsed",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\sidebar-collapsed.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 62,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-compact-800x560",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-compact-800x560.png",
+      "viewport": "800x560",
+      "hash": "overview",
+      "innerWidth": 800,
+      "innerHeight": 560,
+      "dpr": 1,
+      "scrollWidth": 800,
+      "clientWidth": 800,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 728,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 762,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 796,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "drawer-open-800x560",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\drawer-open-800x560.png",
+      "viewport": "800x560",
+      "hash": "overview",
+      "innerWidth": 800,
+      "innerHeight": 560,
+      "dpr": 1,
+      "scrollWidth": 800,
+      "clientWidth": 800,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 320,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 728,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 762,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 796,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "overview-dark",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\overview-dark.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": true,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "content-1280x720",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f100-u100",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f100-u100.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        11,
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f100-u125",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f100-u125.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.25,
+      "deviceFactor": 1.25,
+      "hairlinePx": 0.8,
+      "fontSizes": [
+        11.2,
+        12,
+        14.4,
+        16,
+        18.4,
+        24
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "14.4px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 300,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 70,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1190,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1233,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1275,
+          "top": 5,
+          "size": "40x35"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f100-u150",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f100-u150.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.5,
+      "deviceFactor": 1.5,
+      "hairlinePx": 1.3333,
+      "fontSizes": [
+        12,
+        14,
+        16,
+        18,
+        24
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "14px",
+        "md": "16px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 84,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1172,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1223,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1274,
+          "top": 6,
+          "size": "48x42"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f110-u100",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f110-u100.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        12,
+        13,
+        15,
+        18,
+        20,
+        26
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "15px",
+        "md": "18px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f110-u125",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f110-u125.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.25,
+      "deviceFactor": 1.25,
+      "hairlinePx": 0.8,
+      "fontSizes": [
+        12,
+        13.6,
+        15.2,
+        17.6,
+        20,
+        26.4
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "15.2px",
+        "md": "17.6px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 300,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 70,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1190,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1233,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1275,
+          "top": 5,
+          "size": "40x35"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f110-u150",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f110-u150.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.5,
+      "deviceFactor": 1.5,
+      "hairlinePx": 1.3333,
+      "fontSizes": [
+        13.3333,
+        15.3333,
+        17.3333,
+        20,
+        26.6667
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "15.3333px",
+        "md": "17.3333px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 84,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1172,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1223,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1274,
+          "top": 6,
+          "size": "48x42"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f128-u100",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f128-u100.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1,
+      "deviceFactor": 1,
+      "hairlinePx": 1,
+      "fontSizes": [
+        14,
+        15,
+        18,
+        20,
+        23,
+        31
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "18px",
+        "md": "20px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 240,
+      "kpiColumns": 4,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 56,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1208,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1242,
+          "top": 4,
+          "size": "32x28"
+        },
+        {
+          "right": 1276,
+          "top": 4,
+          "size": "32x28"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f128-u125",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f128-u125.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.25,
+      "deviceFactor": 1.25,
+      "hairlinePx": 0.8,
+      "fontSizes": [
+        14.4,
+        15.2,
+        17.6,
+        20.8,
+        23.2,
+        30.4
+      ],
+      "sampledCount": 60,
+      "textScaleVars": {
+        "sm": "17.6px",
+        "md": "20.8px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 300,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 70,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1190,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1233,
+          "top": 5,
+          "size": "40x35"
+        },
+        {
+          "right": 1275,
+          "top": 5,
+          "size": "40x35"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "crisp-f128-u150",
+      "file": "E:\\WORK\\forui_tauri\\.captures\\crisp-f128-u150.png",
+      "viewport": "1280x720",
+      "hash": "overview",
+      "innerWidth": 1280,
+      "innerHeight": 720,
+      "dpr": 1,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "rootFontSize": "16px",
+      "zoom": 1.5,
+      "deviceFactor": 1.5,
+      "hairlinePx": 1.3333,
+      "fontSizes": [
+        15.3333,
+        18,
+        20.6667,
+        23.3333,
+        30.6667
+      ],
+      "sampledCount": 33,
+      "textScaleVars": {
+        "sm": "18px",
+        "md": "20.6667px"
+      },
+      "crisp": {
+        "blurred": 0,
+        "scaledTransforms": 0,
+        "textShadows": 0,
+        "willChangeTransform": 0,
+        "offenders": []
+      },
+      "asideWidth": 0,
+      "kpiColumns": 2,
+      "headingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "cardHeadingFont": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif",
+      "numFont": "\"Segoe UI\", \"Microsoft YaHei UI\", system-ui, -apple-system, \"Segoe UI Variable Text\", sans-serif",
+      "headerTop": 84,
+      "windowButtonCount": 3,
+      "windowButtons": [
+        {
+          "right": 1172,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1223,
+          "top": 6,
+          "size": "48x42"
+        },
+        {
+          "right": 1274,
+          "top": 6,
+          "size": "48x42"
+        }
+      ],
+      "dark": false,
+      "cjkFontOk": true,
+      "title": "Forui Desktop · 概览"
+    },
+    {
+      "name": "select-open",
+      "triggerFont": 18,
+      "optionFont": 18,
+      "listboxZoom": 1,
+      "uiScale": 1,
+      "deviceFactor": 1,
+      "triggerTop": 362,
+      "triggerBottom": 394,
+      "listboxTop": 398,
+      "listboxBottom": 521,
+      "optionsText": [
+        "紧凑 (Compact)",
+        "标准 (Desktop)",
+        "宽松 (Relaxed)"
+      ]
+    },
+    {
+      "name": "shell-light",
+      "asideBorderRight": "0px",
+      "mainBorderLeft": "0px",
+      "asideBg": "rgba(0, 0, 0, 0)",
+      "bandBg": "oklch(0.965 0.002 286.32)",
+      "mainBg": "oklch(1 0 0)",
+      "mainRadius": "10px",
+      "h2Top": 56,
+      "progressRight": 830,
+      "cardRight": 850
+    },
+    {
+      "name": "shell-dark",
+      "bandBg": "oklch(0.269 0.006 286.033)",
+      "mainBg": "oklch(0.141 0.005 285.823)"
+    },
+    {
+      "name": "sidebar-collapsed",
+      "asideWidth": 0,
+      "expander": {
+        "x": 12,
+        "y": 6
+      },
+      "brand": {
+        "text": "Forui Desktop",
+        "client": 216,
+        "scroll": 216,
+        "overflow": "clip",
+        "whiteSpace": "normal"
+      },
+      "subtitle": {
+        "text": "Windows Skeleton",
+        "client": 216,
+        "scroll": 216,
+        "overflow": "clip",
+        "whiteSpace": "normal"
+      },
+      "user": {
+        "text": "Administrator",
+        "client": 113,
+        "scroll": 113,
+        "overflow": "clip",
+        "whiteSpace": "normal"
+      },
+      "session": {
+        "text": "本地桌面会话",
+        "client": 196,
+        "scroll": 196,
+        "overflow": "clip",
+        "whiteSpace": "normal"
+      },
+      "versionBadge": null
+    },
+    {
+      "name": "dark-level-0",
+      "background": "oklch(0.16 0.006 286)",
+      "contrast": 18.59,
+      "mutedContrast": 7.81
+    },
+    {
+      "name": "dark-level-50",
+      "background": "oklch(0.23 0.006 286)",
+      "contrast": 16.18,
+      "mutedContrast": 6.8
+    },
+    {
+      "name": "dark-level-100",
+      "background": "oklch(0.3 0.006 286)",
+      "contrast": 13.07,
+      "mutedContrast": 5.49
+    },
+    {
+      "name": "dark-level-light-cleanup",
+      "background": "oklch(1 0 0)"
+    },
+    {
+      "name": "accent-neutral",
+      "primary": "oklch(0.21 0.006 285.885)",
+      "contrast": 16.98
+    },
+    {
+      "name": "accent-blue",
+      "primary": "oklch(0.55 0.19 255)",
+      "contrast": 4.71
+    },
+    {
+      "name": "accent-teal",
+      "primary": "oklch(0.53 0.12 195)",
+      "contrast": 4.56
+    },
+    {
+      "name": "accent-green",
+      "primary": "oklch(0.53 0.16 152)",
+      "contrast": 4.6
+    },
+    {
+      "name": "accent-violet",
+      "primary": "oklch(0.55 0.21 296)",
+      "contrast": 5.13
+    },
+    {
+      "name": "accent-rose",
+      "primary": "oklch(0.57 0.2 16)",
+      "contrast": 4.75
+    },
+    {
+      "name": "accent-orange",
+      "primary": "oklch(0.56 0.17 45)",
+      "contrast": 4.78
+    },
+    {
+      "name": "accent-grid",
+      "element": "外观与主题"
+    },
+    {
+      "name": "font-serif-title",
+      "h2": "\"Noto Serif SC\", Georgia, \"Source Han Serif SC\", SimSun, serif"
+    },
+    {
+      "name": "font-inter",
+      "body": "Inter, \"Segoe UI Variable Text\", system-ui, \"Microsoft YaHei UI\", \"Noto Sans SC\", sans-serif"
+    },
+    {
+      "name": "sidebar-selected-light",
+      "hoverBg": "oklch(0.915 0 0)",
+      "selectedBg": "oklch(0.915 0 0)",
+      "selectedColor": "oklch(0.2 0 0)",
+      "otherBg": "rgba(0, 0, 0, 0)",
+      "otherColor": "oklch(0.52 0 0)",
+      "marker": true,
+      "contrast": 14.07
+    },
+    {
+      "name": "sidebar-selected-dark",
+      "hoverBg": "oklch(0.32 0 0)",
+      "selectedBg": "oklch(0.32 0 0)",
+      "selectedColor": "oklch(0.97 0 0)",
+      "otherBg": "rgba(0, 0, 0, 0)",
+      "otherColor": "oklch(0.72 0 0)",
+      "marker": true,
+      "contrast": 11.63
+    },
+    {
+      "name": "persistence",
+      "accent": "violet",
+      "fontUi": "noto",
+      "fontHeading": "mono",
+      "storedAccent": "violet",
+      "storedUi": "noto",
+      "storedHeading": "mono",
+      "body": "\"Noto Sans SC\", \"Segoe UI Variable Text\", system-ui, \"Microsoft YaHei UI\", sans-serif",
+      "stored": "true",
+      "asideWidth": 0,
+      "expander": true,
+      "about": true
+    }
+  ],
+  "pageErrors": [],
+  "failures": []
+}

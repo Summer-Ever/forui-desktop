@@ -1,0 +1,509 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ---------------------------------------------------------------------------
+   Forui Neutral Desktop palette — shadcn zinc/neutral (light + dark).
+   --------------------------------------------------------------------------- */
+:root {
+  --radius: 10px;
+
+  /* Published by <ScaledRoot> (src/App.tsx): the zoom factor the shell is
+     drawn at, and the WebView2 text-scale inflation that gets divided out.
+     Overlays are portalled to <body>, outside the zoomed subtree, so they need
+     the factor to size themselves in the same coordinate space. */
+  --ui-scale: 1;
+  --system-text-scale: 1;
+
+  /* Device-pixel-snapped type scale. <ScaledRoot> rewrites these on every
+     zoom / text-size change (src/lib/crisp.ts); the values below are the
+     100 % fallbacks used before the first layout effect. Units are always px:
+     no `rem` product, no fractional device pixels. */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-md: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --fs-3xl: 28px;
+  --hairline: 1px;
+  --device-factor: 1;
+  --ui-zoom: 1;
+
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.141 0.005 285.823);
+  --card: oklch(0.985 0 0);
+  --card-foreground: oklch(0.141 0.005 285.823);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.141 0.005 285.823);
+  --primary: oklch(0.21 0.006 285.885);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.967 0.001 286.375);
+  --muted-foreground: oklch(0.552 0.016 285.938);
+  --accent: oklch(0.967 0.001 286.375);
+  --accent-foreground: oklch(0.21 0.006 285.885);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.92 0.004 286.32);
+  --input: oklch(0.92 0.004 286.32);
+  --ring: oklch(0.705 0.015 286.067);
+
+  --sidebar: oklch(0.985 0 0);
+  --chrome: oklch(0.965 0.002 286.32);
+  --sidebar-foreground: oklch(0.141 0.005 285.823);
+  --sidebar-primary: oklch(0.21 0.006 285.885);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.967 0.001 286.375);
+  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
+  --sidebar-border: oklch(0.92 0.004 286.32);
+  --sidebar-ring: oklch(0.705 0.015 286.067);
+
+  /* Navigation selected state: a full grey step above the sidebar surface so
+     the current page reads instantly, plus a 3px --primary marker. */
+  --sidebar-item: oklch(0.52 0 0);
+  --sidebar-item-active-bg: oklch(0.915 0 0);
+  --sidebar-item-active-fg: oklch(0.2 0 0);
+
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.141 0.005 285.823);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.21 0.006 285.885);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.21 0.006 285.885);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.92 0.004 286.32);
+  --primary-foreground: oklch(0.21 0.006 285.885);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.274 0.006 286.033);
+  --muted-foreground: oklch(0.705 0.015 286.067);
+  --accent: oklch(0.274 0.006 286.033);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.552 0.016 285.938);
+
+  --sidebar: oklch(0.21 0.006 285.885);
+  --chrome: oklch(0.269 0.006 286.033);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.274 0.006 286.033);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.552 0.016 285.938);
+
+  --sidebar-item: oklch(0.72 0 0);
+  --sidebar-item-active-bg: oklch(0.32 0 0);
+  --sidebar-item-active-fg: oklch(0.97 0 0);
+
+  color-scheme: dark;
+}
+
+/* ---------------------------------------------------------------------------
+   Anthropic-style typefaces:
+   body    -> Anthropic Sans  -> Segoe UI Variable Text / Microsoft YaHei UI
+   display -> Anthropic Serif -> Georgia / Noto Serif SC / SimSun
+   mono    -> Anthropic Mono  -> Cascadia Code / Consolas
+   --------------------------------------------------------------------------- */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-chrome: var(--chrome);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* Layout metrics stay in device-independent px, exactly like Flutter logical
+     pixels: the "字体大小" preference must scale text only and never spacing. */
+  --spacing: 4px;
+
+  /* Every `text-*` utility resolves to the snapped device-pixel size, so no
+     component can reintroduce a fractional font size with an arbitrary value.
+     Line heights stay unitless ratios and therefore follow automatically. */
+  --text-2xs: var(--fs-2xs, 11px);
+  --text-xs: var(--fs-xs, 12px);
+  --text-sm: var(--fs-sm, 14px);
+  --text-base: var(--fs-md, 16px);
+  --text-lg: var(--fs-lg, 18px);
+  --text-xl: var(--fs-xl, 20px);
+  --text-2xl: var(--fs-2xl, 24px);
+  --text-3xl: var(--fs-3xl, 28px);
+
+  --font-sans: var(--font-ui);
+  --font-display: var(--font-heading);
+  --font-mono:
+    "Cascadia Code", "Consolas", "Microsoft YaHei UI", monospace;
+}
+
+/* ---------------------------------------------------------------------------
+   User-selectable typefaces.
+
+   Only locally installed families are referenced: no webfont is downloaded or
+   bundled, so every glyph is rasterised by the same system text stack that
+   stays crisp at 125 % DPI. `<html data-font-ui data-font-heading>` is written
+   by src/lib/preferences.tsx (and by the inline bootstrap in index.html before
+   the first paint).
+   --------------------------------------------------------------------------- */
+:root {
+  --font-ui:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, "Microsoft YaHei UI",
+    "Noto Sans SC", sans-serif;
+  --font-heading:
+    "Noto Serif SC", "Georgia", "Source Han Serif SC", "SimSun", serif;
+}
+
+html[data-font-ui="inter"] {
+  --font-ui:
+    "Inter", "Segoe UI Variable Text", system-ui, "Microsoft YaHei UI",
+    "Noto Sans SC", sans-serif;
+}
+
+html[data-font-ui="noto"] {
+  --font-ui:
+    "Noto Sans SC", "Segoe UI Variable Text", system-ui, "Microsoft YaHei UI",
+    sans-serif;
+}
+
+html[data-font-heading="sans"] {
+  --font-heading: var(--font-ui);
+}
+
+html[data-font-heading="serif"] {
+  --font-heading:
+    "Noto Serif SC", "Georgia", "Source Han Serif SC", "SimSun", serif;
+}
+
+html[data-font-heading="mono"] {
+  --font-heading: "Consolas", "Cascadia Mono", monospace;
+}
+
+/* ---------------------------------------------------------------------------
+   Accent palette.
+
+   One complete `oklch()` per token on purpose: composing the hue through a
+   `var(--h)` inside `oklch(...)` silently fails on older Chromium builds and
+   would leave `--primary` invalid (an unstyled button). `neutral` has no block
+   at all — it is the default token set in `:root`.
+   --------------------------------------------------------------------------- */
+html[data-accent="blue"] {
+  --primary: oklch(0.55 0.19 255);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.55 0.19 255);
+  --sidebar-primary: oklch(0.55 0.19 255);
+  --sidebar-ring: oklch(0.55 0.19 255);
+  --accent: oklch(0.955 0.02 255);
+  --accent-foreground: oklch(0.3 0.05 255);
+}
+html[data-accent="blue"].dark {
+  --accent: oklch(0.3 0.03 255);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+html[data-accent="teal"] {
+  /* 0.53 instead of 0.54: white-on-primary reaches 4.55:1 (0.54 only 4.39). */
+  --primary: oklch(0.53 0.12 195);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.53 0.12 195);
+  --sidebar-primary: oklch(0.54 0.12 195);
+  --sidebar-ring: oklch(0.54 0.12 195);
+  --accent: oklch(0.955 0.02 195);
+  --accent-foreground: oklch(0.3 0.04 195);
+}
+html[data-accent="teal"].dark {
+  --accent: oklch(0.3 0.03 195);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+html[data-accent="green"] {
+  /* 0.53 instead of 0.54: white-on-primary reaches 4.55:1 (0.54 only 4.43). */
+  --primary: oklch(0.53 0.16 152);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.53 0.16 152);
+  --sidebar-primary: oklch(0.54 0.16 152);
+  --sidebar-ring: oklch(0.54 0.16 152);
+  --accent: oklch(0.955 0.02 152);
+  --accent-foreground: oklch(0.3 0.05 152);
+}
+html[data-accent="green"].dark {
+  --accent: oklch(0.3 0.03 152);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+html[data-accent="violet"] {
+  --primary: oklch(0.55 0.21 296);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.55 0.21 296);
+  --sidebar-primary: oklch(0.55 0.21 296);
+  --sidebar-ring: oklch(0.55 0.21 296);
+  --accent: oklch(0.955 0.02 296);
+  --accent-foreground: oklch(0.3 0.06 296);
+}
+html[data-accent="violet"].dark {
+  --accent: oklch(0.3 0.03 296);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+html[data-accent="rose"] {
+  --primary: oklch(0.57 0.2 16);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.57 0.2 16);
+  --sidebar-primary: oklch(0.57 0.2 16);
+  --sidebar-ring: oklch(0.57 0.2 16);
+  --accent: oklch(0.955 0.02 16);
+  --accent-foreground: oklch(0.3 0.06 16);
+}
+html[data-accent="rose"].dark {
+  --accent: oklch(0.3 0.03 16);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+html[data-accent="orange"] {
+  --primary: oklch(0.56 0.17 45);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.56 0.17 45);
+  --sidebar-primary: oklch(0.56 0.17 45);
+  --sidebar-ring: oklch(0.56 0.17 45);
+  --accent: oklch(0.955 0.02 45);
+  --accent-foreground: oklch(0.3 0.05 45);
+}
+html[data-accent="orange"].dark {
+  --accent: oklch(0.3 0.03 45);
+  --accent-foreground: oklch(0.985 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    /* Fixed, never scaled: scaling the root rem multiplied every rem font size
+       by a fractional factor (0.875rem x 1.28 = 17.92px) and made text soft.
+       Type sizes come from --fs-* instead. */
+    font-size: 16px;
+  }
+  h1,
+  h2,
+  h3,
+  .font-heading {
+    font-family: var(--font-heading);
+  }
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    overflow: hidden;
+    font-family: var(--font-ui);
+    font-size: var(--fs-md, 16px);
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   UI scale. CSS `zoom` is used *on purpose* instead of `transform: scale`:
+   Chromium re-rasterises zoomed content at the final size so glyphs stay
+   crisp, whereas a transform only magnifies the already-rasterised bitmap
+   (the exact reason the Flutter build looked blurry when scaled).
+
+   width/height are assigned from JS in explicit px (viewport / scale) because
+   percentage and viewport units inside a zoomed box resolve inconsistently
+   across Chromium versions, while explicit px lengths always multiply by the
+   zoom factor.
+   --------------------------------------------------------------------------- */
+.ui-scale-root {
+  position: fixed;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+/* ---------------------------------------------------------------------------
+   Hairlines.
+
+   A 1px border is 1.25 device pixels at 125 % DPI — Chromium then paints an
+   antialiased ~2px line. `--hairline` is 1 device pixel expressed in CSS px
+   (0.8px at 125 %), so side borders stay a single crisp row of pixels at every
+   zoom. The generic `border` utility is re-pointed here; `border-2` and up are
+   untouched.
+   --------------------------------------------------------------------------- */
+@layer utilities {
+  .border {
+    border-width: var(--hairline, 1px);
+  }
+  .border-t {
+    border-top-width: var(--hairline, 1px);
+  }
+  .border-r {
+    border-right-width: var(--hairline, 1px);
+  }
+  .border-b {
+    border-bottom-width: var(--hairline, 1px);
+  }
+  .border-l {
+    border-left-width: var(--hairline, 1px);
+  }
+  .border-x {
+    border-left-width: var(--hairline, 1px);
+    border-right-width: var(--hairline, 1px);
+  }
+  .border-y {
+    border-top-width: var(--hairline, 1px);
+    border-bottom-width: var(--hairline, 1px);
+  }
+}
+
+/* Forui indeterminate progress bar (FProgress without a value). */@keyframes forui-indeterminate {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.forui-indeterminate {
+  animation: forui-indeterminate 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+/* ---------------------------------------------------------------------------
+   Metric numerals. The serif display face is reserved for *headings*; numbers
+   always use the UI sans with tabular figures so digits stay the same width and
+   never look like an editorial pull-quote (the exact complaint about the
+   Flutter build's Georgia-styled metrics).
+   --------------------------------------------------------------------------- */
+.num {
+  font-family:
+    "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system,
+    "Segoe UI Variable Text", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ---------------------------------------------------------------------------
+   Page layout.
+
+   `container-type: inline-size` on the page area makes the container queries
+   below measure the *layout* width (viewport / uiScale). A media query would
+   still see the unzoomed window and fold the columns at the wrong moment;
+   container queries see the same px the components are laid out in, so a
+   125 %-DPI 1280 px window behaves exactly like a 100 %-DPI 1600 px one.
+   --------------------------------------------------------------------------- */
+.content-container {
+  container-type: inline-size;
+  container-name: shell;
+}
+
+.page-pad {
+  padding: 20px 24px 28px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* Fold the columns before anything can be clipped or scrolled sideways.
+   1000px of *content* still fits four ~235px metric cards; below that two
+   columns read better than four cramped ones. */
+@container shell (max-width: 999px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .split-grid,
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container shell (max-width: 619px) {
+  .page-pad {
+    padding: 16px 16px 24px;
+  }
+  .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Controls move under their label instead of overflowing the tile. */
+  .tile-suffix {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* Thin desktop scrollbars, matching the Flutter desktop look. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* Sidebar overflows on short windows (854x546 / 1280x546). The list keeps
+   scrolling, but the bottom edge fades so the cut is visible instead of the
+   last entries silently disappearing. */
+[data-sidebar-nav][data-nav-overflow="true"] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - 28px),
+    transparent
+  );
+}
+
+[data-sidebar-nav]::-webkit-scrollbar {
+  width: 6px;
+}
+
+[data-sidebar-nav]::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: var(--border);
+}
