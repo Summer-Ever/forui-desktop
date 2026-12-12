@@ -262,6 +262,9 @@ export function AssetVaultBrowserPage() {
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [previewId, setPreviewId] = React.useState<string | null>(null);
+  /** Phase 3：回收站批量操作（恢复 / 彻底删除 / 清空）进行中。 */
+  const [trashBusy, setTrashBusy] = React.useState(false);
+  const [confirmPurgeTrash, setConfirmPurgeTrash] = React.useState(false);
   /** Shift 区间选择的锚点（最后一次无修饰点击的资产）。 */
   const anchorRef = React.useRef<string | null>(null);
   const viewRestoredRef = React.useRef(false);
@@ -660,7 +663,7 @@ export function AssetVaultBrowserPage() {
         ?.deleteFilesOnPurge ?? true;
     const confirmed = window.confirm(
       deleteFiles
-        ? `彻底删除 ${ids.length} 项？磁盘上的文件会一并删除，且不可撤销。`
+        ? `彻底删除 ${ids.length} 项？只会删除库内 trash/ 下的移动副本，导入源文件等外部原路径不会被删除。`
         : `从索引中彻底删除 ${ids.length} 项？（磁盘文件保留）`,
     );
     if (!confirmed) return;
@@ -674,9 +677,17 @@ export function AssetVaultBrowserPage() {
       notify({
         title: `已彻底删除 ${result.removed} 项`,
         description:
-          result.deleted > 0
-            ? `磁盘文件删除 ${result.deleted} 个${result.failed > 0 ? `，失败 ${result.failed} 个` : ""}`
-            : "磁盘文件未删除（按回收站设置）。",
+          [
+            result.deleted > 0
+              ? `删除库内 trash/ 副本 ${result.deleted} 个`
+              : null,
+            result.keptFiles > 0
+              ? `${result.keptFiles} 项的文件不在库内 trash/ 下，仅移除索引`
+              : null,
+            result.failed > 0 ? `失败 ${result.failed} 个` : null,
+          ]
+            .filter(Boolean)
+            .join("；") || "磁盘文件未删除（按回收站设置）。",
       });
     } catch (error) {
       notify({
@@ -687,12 +698,61 @@ export function AssetVaultBrowserPage() {
     }
   }
 
+  /**
+   * Phase 3：清空回收站（二次确认后调用）。
+   * 只删 `<root>\trash\` 下真移动产生的副本，外部原路径文件绝不删；报告数量。
+   */
+  async function handlePurgeTrash() {
+    if (trashBusy) return;
+    setTrashBusy(true);
+    try {
+      const result = await assetVaultStore.purgeTrashWithFiles({
+        deleteFiles: true,
+      });
+      setConfirmPurgeTrash(false);
+      setSelectedIds([]);
+      setActiveId(null);
+      setInspectorOpen(false);
+      notify({
+        title: `回收站已清空（${result.assets} 项）`,
+        description:
+          [
+            result.deleted > 0
+              ? `删除库内 trash/ 副本 ${result.deleted} 个`
+              : null,
+            result.keptFiles > 0
+              ? `${result.keptFiles} 项的文件不在库内，仅移除索引`
+              : null,
+            result.failed > 0 ? `失败 ${result.failed} 个` : null,
+            result.deleted === 0 && result.failed === 0
+              ? "没有需要删除的磁盘副本。"
+              : null,
+          ]
+            .filter(Boolean)
+            .join("；") || "外部源文件未被删除。",
+      });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "清空回收站失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setTrashBusy(false);
+    }
+  }
+
   async function copyText(value: string, successTitle: string) {
     try {
       await navigator.clipboard.writeText(value);
       notify({ title: successTitle, description: value });
     } catch {
-      notify({ title: successTitle, description: value });
+      // 剪贴板被拒（非安全上下文 / 无用户手势）时如实报错，并把文本落到 Toast 里可手抄。
+      notify({
+        destructive: true,
+        title: "复制到剪贴板失败",
+        description: `请手动复制：${value}`,
+      });
     }
   }
 
@@ -1316,6 +1376,78 @@ export function AssetVaultBrowserPage() {
             </Tooltip>
           </div>
 
+          {/* Phase 3：回收站批量条（恢复选中 / 彻底删除 / 清空二次确认） */}
+          {smartView === "trash" ? (
+            <div
+              role="region"
+              aria-label="回收站批量操作"
+              className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/30 px-3 py-1.5"
+            >
+              <span className="text-xs text-muted-foreground">
+                回收站 ·{" "}
+                <span className="num text-foreground">{page.total}</span> 项已删除
+              </span>
+              <Button
+                variant="outline"
+                className="h-7 gap-1.5 px-2 text-xs"
+                disabled={selectedIds.length === 0 || trashBusy}
+                onClick={() => void handleRestore(selectedIds)}
+              >
+                <RotateCcw className="size-3.5" />
+                批量恢复选中（{selectedIds.length}）
+              </Button>
+              <Button
+                variant="outline"
+                className="h-7 gap-1.5 px-2 text-xs"
+                disabled={selectedIds.length === 0 || trashBusy}
+                onClick={() => void handleDeleteForever(selectedIds)}
+              >
+                <Trash2 className="size-3.5" />
+                彻底删除选中
+              </Button>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {confirmPurgeTrash ? (
+                  <div
+                    role="alertdialog"
+                    aria-label="确认清空回收站"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1"
+                  >
+                    <span className="text-xs text-foreground">
+                      删除 {page.total} 项索引与库内 trash/ 副本；外部原文件不动。
+                    </span>
+                    <Button
+                      variant="destructive"
+                      className="h-6 gap-1 px-2 text-xs"
+                      disabled={trashBusy}
+                      onClick={() => void handlePurgeTrash()}
+                    >
+                      <Trash2 className="size-3.5" />
+                      确认清空
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="h-6 px-2 text-xs"
+                      disabled={trashBusy}
+                      onClick={() => setConfirmPurgeTrash(false)}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    className="h-7 gap-1.5 px-2 text-xs"
+                    disabled={page.total === 0 || trashBusy}
+                    onClick={() => setConfirmPurgeTrash(true)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    清空回收站
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : null}
+
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {dedupeMode ? (
               <DuplicatePanel
@@ -1607,21 +1739,6 @@ export function AssetVaultBrowserPage() {
                 已选 {selectedIds.length} 项
               </span>
             ) : null}
-            {smartView === "trash" ? (
-              <Button
-                variant="ghost"
-                className="h-6 gap-1 px-1.5 text-xs"
-                onClick={() => {
-                  assetVaultStore.purgeTrash();
-                  setSelectedIds([]);
-                  setActiveId(null);
-                  notify({ title: "回收站已清空", description: "源文件未被删除。" });
-                }}
-              >
-                <Trash2 className="size-3" />
-                清空回收站
-              </Button>
-            ) : null}
 
             <span className="ml-auto flex items-center gap-2">
               {scan.running ? (
@@ -1654,6 +1771,10 @@ export function AssetVaultBrowserPage() {
         open={inspectorOpen && selectedIds.length > 0}
         onOpenChange={setInspectorOpen}
         width={392}
+        /* 页面根是 flex-col，Sheet 的 relative 容器若不脱离文档流会塌成 0 高（面板不可见），
+           所以让容器绝对覆盖页面内容区，并把点击穿透交还给底层列表。 */
+        containerClassName="pointer-events-none absolute inset-0 z-30"
+        className="pointer-events-auto"
         title={
           selectedAssets.length > 1
             ? `已选 ${selectedAssets.length} 项`
@@ -2421,9 +2542,86 @@ function BatchInspector({
   const [project, setProject] = React.useState<string>(KEEP_VALUE);
   const [tags, setTags] = React.useState<string[]>([]);
   const [confirmPurge, setConfirmPurge] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
 
   const ids = assets.map((asset) => asset.id);
   const projectOptions = projects.filter((item) => !item.isDeleted);
+
+  /** Phase 3：批量路径复制（换行分隔，Toast 确认；失败如实报错）。 */
+  async function copyPaths() {
+    const text = assets.map((asset) => asset.path).join("\n");
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      copied = false;
+    }
+    notify({
+      destructive: !copied,
+      title: copied ? `已复制 ${assets.length} 条路径` : "复制到剪贴板失败",
+      description:
+        text.length > 220 ? `${text.slice(0, 220)}…` : text,
+    });
+  }
+
+  /** Phase 3：批量恢复（移动过的文件移回原路径）。 */
+  async function restoreSelected() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await assetVaultStore.restoreAssetsWithFiles(ids);
+      notify({
+        title: `已还原 ${result.indexed} 项`,
+        description:
+          result.movedBack > 0
+            ? `其中 ${result.movedBack} 个文件已移回原路径${result.failed > 0 ? `，${result.failed} 个失败` : ""}。`
+            : "仅索引还原（文件未移动过）。",
+      });
+      onDone();
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "还原失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Phase 3：彻底移除（只删库内 trash/ 副本，外部原文件不动）。 */
+  async function purgeSelected() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await assetVaultStore.deleteAssetsForever(ids);
+      notify({
+        title: `已永久移除 ${result.removed} 项`,
+        description:
+          [
+            result.deleted > 0
+              ? `删除库内 trash/ 副本 ${result.deleted} 个`
+              : null,
+            result.keptFiles > 0
+              ? `${result.keptFiles} 项的文件不在库内 trash/ 下，仅移除索引`
+              : null,
+            result.failed > 0 ? `失败 ${result.failed} 个` : null,
+          ]
+            .filter(Boolean)
+            .join("；") || "外部源文件未被删除。",
+      });
+      setConfirmPurge(false);
+      onDone();
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "彻底移除失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -2540,12 +2738,13 @@ function BatchInspector({
           <Alert
             variant="destructive"
             title="彻底移除选中项？"
-            description="将永久删除这些资产的元数据与缩略图，源文件不会被删除。"
+            description="从索引中永久删除这些资产的元数据与缩略图引用；只会删除库内 trash/ 下的移动副本，外部原路径文件不会被删除。"
             action={
               <div className="flex items-center gap-2">
                 <Button
                   variant="ghost"
                   className="h-7 px-2 text-xs"
+                  disabled={busy}
                   onClick={() => setConfirmPurge(false)}
                 >
                   取消
@@ -2553,17 +2752,10 @@ function BatchInspector({
                 <Button
                   variant="destructive"
                   className="h-7 px-2 text-xs"
-                  onClick={() => {
-                    const removed = assetVaultStore.deleteAssetsForever(ids);
-                    notify({
-                      title: `已永久移除 ${removed} 项`,
-                      description: "源文件未被删除。",
-                    });
-                    setConfirmPurge(false);
-                    onDone();
-                  }}
+                  disabled={busy}
+                  onClick={() => void purgeSelected()}
                 >
-                  确认移除
+                  {busy ? "移除中…" : "确认移除"}
                 </Button>
               </div>
             }
@@ -2572,18 +2764,25 @@ function BatchInspector({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              className="h-8 px-2.5 text-xs"
-              onClick={() => {
-                const changed = assetVaultStore.restoreAssets(ids);
-                notify({ title: `已还原 ${changed} 项` });
-              }}
+              className="h-8 gap-1.5 px-2.5 text-xs"
+              onClick={() => void copyPaths()}
+            >
+              <Copy className="size-3.5" />
+              复制路径
+            </Button>
+            <Button
+              variant="outline"
+              className="h-8 gap-1.5 px-2.5 text-xs"
+              disabled={busy}
+              onClick={() => void restoreSelected()}
             >
               <RotateCcw className="size-3.5" />
               还原
             </Button>
             <Button
               variant="outline"
-              className="h-8 px-2.5 text-xs"
+              className="h-8 gap-1.5 px-2.5 text-xs"
+              disabled={busy}
               onClick={() => setConfirmPurge(true)}
             >
               <Trash2 className="size-3.5" />

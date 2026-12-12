@@ -245,3 +245,25 @@ pub struct DeleteTunnelOptions {
     #[serde(default)]
     pub remove_remote: bool,
 }
+
+/// 单次 TCP 可达性探测的结果。
+///
+/// `ok: false` 是正常业务结果（端口没人听 / 超时），`error` 携带系统错误文本，
+/// 命令本身只有在入参非法时才返回 `Err`。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpProbe {
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}
+
+/// 导出筛选后的日志的落盘结果。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LogExportResult {
+    /// 绝对路径，界面上直接展示给用户。
+    pub path: String,
+    pub bytes: usize,
+    pub lines: usize,
+}

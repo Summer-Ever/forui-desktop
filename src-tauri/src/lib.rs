@@ -647,6 +647,8 @@ pub fn run() {
       assetvault::dedupe::assetvault_delete_duplicates,
       assetvault::library::assetvault_export_library,
       assetvault::library::assetvault_import_library,
+      // AssetVault Phase 3：全库缩略图重建（spec 3.3）
+      assetvault::thumb::assetvault_rebuild_thumbnails,
       // TunnelDeck（15 个命令；契约见 src/apps/tunneldeck/tauri-backend.ts）
       tunneldeck::commands::td_snapshot,
       tunneldeck::commands::td_start_tunnel,
@@ -662,7 +664,10 @@ pub fn run() {
       tunneldeck::commands::td_login_cloudflare,
       tunneldeck::commands::td_save_settings,
       tunneldeck::commands::td_scan_legacy_configs,
-      tunneldeck::commands::td_import_legacy_configs
+      tunneldeck::commands::td_import_legacy_configs,
+      // TunnelDeck Phase 3：路由可达性探测 + 筛选日志导出
+      tunneldeck::commands::td_check_endpoint,
+      tunneldeck::commands::td_export_logs
     ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。
     // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。

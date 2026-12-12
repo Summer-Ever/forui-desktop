@@ -61,6 +61,8 @@ export const ASSETVAULT_COMMANDS = {
   deleteDuplicates: "assetvault_delete_duplicates",
   exportLibrary: "assetvault_export_library",
   importLibrary: "assetvault_import_library",
+  // Phase 3 新增（全库缩略图重建）
+  rebuildThumbnails: "assetvault_rebuild_thumbnails",
 } as const;
 
 export const ASSETVAULT_WATCH_EVENT = "assetvault://watch";
@@ -704,4 +706,47 @@ export async function importLibrary(
     { root, srcJson, mode },
   );
   return { data: data ?? null, mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 3：全库缩略图重建                                             */
+/* ------------------------------------------------------------------ */
+
+export interface ThumbRebuildReport {
+  scanned: number;
+  rebuilt: number;
+  skipped: number;
+  failed: number;
+  /** 逐条明细（中文），已由 Rust 截断到 40 条。 */
+  details: string[];
+}
+
+/**
+ * 遍历库内未删除资产，为缺失的缩略图重建（`thumbs/<id>.webp`），
+ * 并把新的 `thumbPath` 写回 `<root>/assetvault-library.json`。
+ */
+export async function rebuildThumbnails(
+  root: string,
+): Promise<BridgeResult<ThumbRebuildReport>> {
+  if (!bridgeAvailable()) {
+    return {
+      data: {
+        scanned: 0,
+        rebuilt: 0,
+        skipped: 0,
+        failed: 0,
+        details: ["浏览器环境没有真实缩略图。"],
+      },
+      mocked: true,
+    };
+  }
+  const data = await invoke<ThumbRebuildReport>(
+    ASSETVAULT_COMMANDS.rebuildThumbnails,
+    { root },
+  );
+  return {
+    data:
+      data ?? { scanned: 0, rebuilt: 0, skipped: 0, failed: 0, details: [] },
+    mocked: false,
+  };
 }

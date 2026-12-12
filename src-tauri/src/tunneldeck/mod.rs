@@ -17,6 +17,7 @@ pub mod detect;
 pub mod import;
 pub mod login_item;
 pub mod logs;
+pub mod probe;
 pub mod process;
 pub mod runtime;
 pub mod store;

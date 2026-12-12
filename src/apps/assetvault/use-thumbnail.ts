@@ -79,3 +79,12 @@ export function invalidateThumbnail(assetId: string): void {
     if (key.includes(assetId)) cache.delete(key);
   }
 }
+
+/**
+ * 清空整张缓存（Phase 3：全库缩略图重建后，旧的 null / 旧图必须重读）。
+ * 已挂载的 `<img>` 会在下次渲染时按新的 thumbPath 重新取。
+ */
+export function clearThumbnailCache(): void {
+  cache.clear();
+  inflight.clear();
+}

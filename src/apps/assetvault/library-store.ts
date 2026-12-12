@@ -27,13 +27,16 @@ import {
   loadLibrary,
   movePath,
   readFileMetadata,
+  rebuildThumbnails as bridgeRebuildThumbnails,
   saveLibrary,
   trashPaths,
   type DuplicateGroup,
   type ImportProgress,
   type LibraryExportReport,
   type LibraryImportReport,
+  type ThumbRebuildReport,
 } from "./tauri-bridge";
+import { clearThumbnailCache } from "./use-thumbnail";
 import {
   matchesSearch,
   normalizeTags,
@@ -61,6 +64,24 @@ const STORAGE_VERSION = 1;
 const PAGE_SIZE = 200;
 /** 变更合并窗口：连续操作只写一次盘。 */
 const SAVE_DEBOUNCE_MS = 250;
+
+/**
+ * 路径是否落在 `<root>\trash\` 之下（即回收站真移动的副本）。
+ *
+ * 清空回收站 / 彻底删除只允许删这些副本：外部原路径（导入时的源文件）绝不删。
+ * Windows 路径不区分大小写，统一反斜杠 + 小写后比较。
+ */
+function isInsideTrash(root: string, path: string): boolean {
+  const normalize = (value: string) =>
+    value
+      .replace(/\//g, "\\")
+      .replace(/\\+/g, "\\")
+      .replace(/\\$/, "")
+      .toLowerCase();
+  const base = normalize(`${root.replace(/[\\/]+$/, "")}\\trash`);
+  const target = normalize(path);
+  return target === base || target.startsWith(`${base}\\`);
+}
 
 /* ------------------------------------------------------------------ */
 /* 初始状态                                                            */
@@ -682,6 +703,36 @@ export class AssetVaultStore {
     this.listeners.clear();
   }
 
+  /* ---------------- Phase 3：缩略图全库重建 ---------------- */
+
+  /**
+   * 全库缩略图重建（spec 3.3）：桌面宿主里调 Rust `assetvault_rebuild_thumbnails`，
+   * 由它补齐缺失的 `thumbs/<id>.webp` 并回写库 JSON；随后重新读盘刷新索引，
+   * 让前端拿到新的 `thumbPath`。浏览器里没有真实文件，直接返回 skipped。
+   */
+  async rebuildThumbnails(): Promise<ThumbRebuildReport> {
+    this.assertReady();
+    if (!this.hostMode) {
+      return {
+        scanned: 0,
+        rebuilt: 0,
+        skipped: 0,
+        failed: 0,
+        details: ["浏览器环境没有真实缩略图，未做任何事。"],
+      };
+    }
+    const root = this.snapshot.settings.root;
+    // 先落盘最新索引，避免 Rust 读到旧 JSON 后覆盖掉未保存的改动。
+    await this.flushSave();
+    const report = (await bridgeRebuildThumbnails(root)).data;
+    if (report.rebuilt > 0 || report.failed > 0) {
+      const latest = await loadLibrary(root);
+      if (latest) this.adoptLibraryJson(latest);
+      clearThumbnailCache();
+    }
+    return report;
+  }
+
   /* ---------------- 设置 ---------------- */
 
   updateSettings(patch: Partial<LibrarySettings>): void {
@@ -998,28 +1049,34 @@ export class AssetVaultStore {
   }
 
   /**
-   * 彻底删除（spec D）：桌面宿主里连文件一起删；Rust 侧有盘符根/系统目录护栏。
-   * 失败的文件留在回收站里也能看到，不会静默。
+   * 彻底删除（spec D）：桌面宿主里连文件一起删。
+   *
+   * Phase 3 收紧：只删除 `<root>\trash\` 下的移动副本 —— 外部原路径（导入源文件）
+   * 即使 deleteFiles 为真也绝不删；这类资产只从索引移除（计入 `keptFiles`）。
+   * Rust 侧另有盘符根 / 系统目录护栏。
    */
   async deleteAssetsForever(
     ids: readonly string[],
     options: { deleteFiles?: boolean } = {},
-  ): Promise<{ removed: number; deleted: number; failed: number }> {
+  ): Promise<{ removed: number; deleted: number; failed: number; keptFiles: number }> {
     const deleteFiles =
       options.deleteFiles ??
       (this.snapshot.settings.trashOptions?.deleteFilesOnPurge ?? true);
     const targets = this.snapshot.assets.filter((asset) =>
       ids.includes(asset.id),
     );
+    const root = this.snapshot.settings.root;
+    const deletable = targets.filter((asset) => isInsideTrash(root, asset.path));
+    const keptFiles = targets.length - deletable.length;
     let deleted = 0;
     let failed = 0;
-    if (this.hostMode && deleteFiles && targets.length > 0) {
-      const report = await deletePaths(targets.map((asset) => asset.path));
+    if (this.hostMode && deleteFiles && deletable.length > 0) {
+      const report = await deletePaths(deletable.map((asset) => asset.path));
       deleted = Number(report.data.deleted);
       failed = report.data.failed.length;
     }
     const removed = this.removeAssetsFromIndex(ids);
-    return { removed, deleted, failed };
+    return { removed, deleted, failed, keptFiles };
   }
 
   /** 桌面宿主：重新读盘 stat；文件不在或读不到时标记丢失。 */
@@ -1282,7 +1339,11 @@ export class AssetVaultStore {
     return { projects: trashedProjects.size, assets: trashedAssets };
   }
 
-  /** 清空回收站（spec D）：桌面宿主里连文件一起删，浏览器里只清索引。 */
+  /**
+   * 清空回收站（spec D + Phase 3）：删索引入口，并只删除 `<root>\trash\` 下
+   * 由回收站真移动产生的副本；外部原路径文件绝不删（未移动过的资产只清索引，
+   * 计入 `keptFiles`）。浏览器里只清索引。
+   */
   async purgeTrashWithFiles(options: {
     deleteFiles?: boolean;
   } = {}): Promise<{
@@ -1290,15 +1351,21 @@ export class AssetVaultStore {
     assets: number;
     deleted: number;
     failed: number;
+    keptFiles: number;
   }> {
     const deleteFiles =
       options.deleteFiles ??
       (this.snapshot.settings.trashOptions?.deleteFilesOnPurge ?? true);
+    const root = this.snapshot.settings.root;
     const trashedAssets = this.snapshot.assets.filter((asset) => asset.isDeleted);
+    const deletable = trashedAssets.filter((asset) =>
+      isInsideTrash(root, asset.path),
+    );
+    const keptFiles = trashedAssets.length - deletable.length;
     let deleted = 0;
     let failed = 0;
-    if (this.hostMode && deleteFiles && trashedAssets.length > 0) {
-      const report = await deletePaths(trashedAssets.map((asset) => asset.path));
+    if (this.hostMode && deleteFiles && deletable.length > 0) {
+      const report = await deletePaths(deletable.map((asset) => asset.path));
       deleted = Number(report.data.deleted);
       failed = report.data.failed.length;
     }
@@ -1308,6 +1375,7 @@ export class AssetVaultStore {
       assets: purged.assets,
       deleted,
       failed,
+      keptFiles,
     };
   }
 

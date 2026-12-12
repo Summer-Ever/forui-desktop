@@ -22,8 +22,10 @@ import type {
   ImportCandidate,
   ImportMode,
   ImportReport,
+  LogExportResult,
   RuntimeLogLevel,
   RuntimeLogLine,
+  TcpProbe,
   TunnelDeckSettings,
   TunnelDraft,
   TunnelInfo,
@@ -605,6 +607,39 @@ export function createMockBackend(): TunnelDeckBackend {
     for (const warning of source) if (!target.includes(warning)) target.push(warning);
   }
 
+  /**
+   * 浏览器预览里没有真实网络栈，如实返回「探测不了」而不是伪造成可达。
+   * 桌面版走 Rust 的 `td_check_endpoint`。
+   */
+  function checkEndpoint(
+    host: string,
+    port: number,
+    timeoutMs: number,
+  ): Promise<TcpProbe> {
+    void host;
+    void port;
+    void timeoutMs;
+    return Promise.resolve({
+      ok: false,
+      elapsedMs: 0,
+      error: "浏览器预览没有真实网络，请在桌面版里测试",
+    });
+  }
+
+  function exportLogs(id: string, content: string): Promise<LogExportResult> {
+    const tunnel = tunnels.find((item) => item.id === id);
+    if (!tunnel) return Promise.reject(new Error("隧道不存在或已被删除"));
+    const stamp = new Date()
+      .toISOString()
+      .replace(/\D/g, "")
+      .slice(0, 14);
+    return Promise.resolve({
+      path: `${MOCK_DATA_ROOT}\\logs\\exports\\${tunnel.name}-${stamp}.log`,
+      bytes: new TextEncoder().encode(content).length,
+      lines: content.length === 0 ? 0 : content.split("\n").length,
+    });
+  }
+
   seedLogs();
 
   return {
@@ -623,5 +658,7 @@ export function createMockBackend(): TunnelDeckBackend {
     saveSettings,
     scanLegacyConfigs,
     importLegacyConfigs,
+    checkEndpoint,
+    exportLogs,
   };
 }

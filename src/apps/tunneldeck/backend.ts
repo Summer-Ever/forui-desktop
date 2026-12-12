@@ -17,7 +17,9 @@ import type {
   ImportCandidate,
   ImportMode,
   ImportReport,
+  LogExportResult,
   RuntimeLogLine,
+  TcpProbe,
   TunnelDeckSettings,
   TunnelDraft,
   TunnelInfo,
@@ -51,6 +53,10 @@ export interface TunnelDeckBackend {
     paths: readonly string[],
     options: { mode: ImportMode },
   ): Promise<ImportReport>;
+  /** 单次 TCP 可达性探测；“端口没人听”是正常结果（`ok: false`），不是异常。 */
+  checkEndpoint(host: string, port: number, timeoutMs: number): Promise<TcpProbe>;
+  /** 把界面上筛选后的日志落盘到 `%APPDATA%\TunnelDeck\logs\exports\`。 */
+  exportLogs(id: string, content: string): Promise<LogExportResult>;
 }
 
 /** Tauri 在命令未注册时抛出的错误（"Command td_xxx not found"）。 */
@@ -113,6 +119,10 @@ function withMockFallback(
     scanLegacyConfigs: () => run((backend) => backend.scanLegacyConfigs()),
     importLegacyConfigs: (paths, options) =>
       run((backend) => backend.importLegacyConfigs(paths, options)),
+    checkEndpoint: (host, port, timeoutMs) =>
+      run((backend) => backend.checkEndpoint(host, port, timeoutMs)),
+    exportLogs: (id, content) =>
+      run((backend) => backend.exportLogs(id, content)),
   };
 }
 

@@ -49,6 +49,7 @@ import {
 } from "@/apps/tunneldeck/persistence";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import { ConfirmStopDialog } from "@/apps/tunneldeck/confirm-stop-dialog";
+import { RouteProbe } from "@/apps/tunneldeck/route-probe";
 import {
   CLOUDFLARED_SOURCE_LABEL,
   RUN_STATE_LABEL,
@@ -344,6 +345,12 @@ export default function TunnelDeckDetailPage() {
           {routeEndpoint(item)}
         </span>
       ),
+    },
+    {
+      key: "probe",
+      header: "连通性",
+      width: 200,
+      cell: (item) => <RouteProbe service={item.service} />,
     },
   ];
 

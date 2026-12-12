@@ -13,7 +13,9 @@ import type {
   ImportCandidate,
   ImportMode,
   ImportReport,
+  LogExportResult,
   RuntimeLogLine,
+  TcpProbe,
   TunnelDeckSettings,
   TunnelDraft,
   TunnelInfo,
@@ -278,6 +280,22 @@ export const tunnelDeckActions = {
 
   logsFor(id: string | null): void {
     commit({ logsFor: id, logs: [], logsStatus: "idle", logsError: null });
+  },
+
+  /**
+   * 探一次路由的 `host:port`。结果属于单个表格行，故意不写进全局状态，
+   * 避免一次探测把整个 deck 重新渲染。
+   */
+  async checkEndpoint(
+    host: string,
+    port: number,
+    timeoutMs = 3000,
+  ): Promise<TcpProbe> {
+    return getBackend().checkEndpoint(host, port, timeoutMs);
+  },
+
+  async exportLogs(id: string, content: string): Promise<LogExportResult> {
+    return getBackend().exportLogs(id, content);
   },
 };
 

@@ -15,8 +15,8 @@ use super::process;
 use super::store::{self, ensure_loaded, DeckState};
 use super::types::{
     CloudflaredStatus, DeleteTunnelOptions, ImportCandidate, ImportOptions, ImportReport,
-    ImportSelection, RuntimeLogLine, TunnelDeckSettings, TunnelDraft, TunnelInfo, TunnelRunState,
-    TunnelSnapshot,
+    ImportSelection, LogExportResult, RuntimeLogLine, TcpProbe, TunnelDeckSettings, TunnelDraft,
+    TunnelInfo, TunnelRunState, TunnelSnapshot,
 };
 
 const READONLY_ERR: &str = "默认配置为只读，请在 cloudflared 目录中维护";
@@ -331,6 +331,68 @@ pub async fn td_import_legacy_configs(
         import::import(&app, &mut state, &selections, &options)
     })
     .await
+}
+
+/// 单次 TCP 可达性探测（`host:port` 由前端从 route.service 解析后传入）。
+///
+/// 「端口没人听」不是错误：返回 `TcpProbe { ok: false, error }`；只有 host 为空、
+/// 端口 0、域名解析失败这类入参问题才返回 `Err`。
+#[tauri::command]
+pub async fn td_check_endpoint(
+    host: String,
+    port: u16,
+    timeout_ms: u64,
+) -> Result<TcpProbe, String> {
+    run_blocking(move || super::probe::check(&host, port, timeout_ms)).await
+}
+
+/// 把界面上筛选后的日志正文落盘到 `%APPDATA%\TunnelDeck\logs\exports\`。
+///
+/// 前端负责筛选与排版（与「复制可见」共用 `logsToText`），这里只做鉴权
+/// （隧道必须存在）+ 文件名去重 + 写盘，返回真实路径供界面展示。
+#[tauri::command]
+pub async fn td_export_logs(id: String, content: String) -> Result<LogExportResult, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        let name = state.tunnels[index].name.clone();
+        let dir = state.paths.exports_dir();
+        write_export(&dir, &name, &content)
+    })
+    .await
+}
+
+/// `sanitize_file_name(隧道名)-yyyyMMddHHmmss.log`；同秒重名时追加序号，不覆盖旧导出。
+fn write_export(dir: &Path, tunnel_name: &str, content: &str) -> Result<LogExportResult, String> {
+    fs::create_dir_all(dir)
+        .map_err(|err| format!("创建导出目录失败 {}: {err}", dir.display()))?;
+    let stem = format!("{}-{}", store::sanitize_file_name(tunnel_name), export_stamp());
+    let mut path = dir.join(format!("{stem}.log"));
+    let mut attempt = 1u32;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{attempt}.log"));
+        attempt += 1;
+        if attempt > 999 {
+            return Err(format!("导出文件名冲突过多: {stem}"));
+        }
+    }
+    fs::write(&path, content)
+        .map_err(|err| format!("写入导出文件失败 {}: {err}", path.display()))?;
+    Ok(LogExportResult {
+        path: path.to_string_lossy().into_owned(),
+        bytes: content.len(),
+        lines: content.lines().count(),
+    })
+}
+
+/// `iso_now()` 形如 `2026-12-13T04:46:01.234Z`，取前 14 位数字得到 `20261213044601`。
+fn export_stamp() -> String {
+    let digits: String = store::iso_now()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.get(..14).map(str::to_string).unwrap_or(digits)
 }
 
 // ---------------------------------------------------------------------------

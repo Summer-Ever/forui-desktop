@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Copy,
+  Download,
   Pause,
   Play,
   RefreshCw,
@@ -42,6 +43,7 @@ import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
   LOG_LEVEL_LABEL,
   RUN_STATE_LABEL,
+  type LogExportResult,
   type RuntimeLogLevel,
   type TunnelRunState,
 } from "@/apps/tunneldeck/types";
@@ -118,13 +120,36 @@ function levelBadge(level: RuntimeLogLevel): React.ReactNode {
   );
 }
 
+/** 把命中的关键词包进 <mark>；大小写不敏感，按字面量匹配（与筛选逻辑一致）。 */
+function highlightMessage(message: string, keyword: string): React.ReactNode {
+  const needle = keyword.trim();
+  if (!needle) return message;
+  const lowered = needle.toLowerCase();
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = message.split(new RegExp(`(${escaped})`, "gi"));
+  if (parts.length === 1) return message;
+  return parts.map((part, index) =>
+    part.toLowerCase() === lowered ? (
+      <mark
+        key={index}
+        className="rounded-sm bg-primary/20 px-0.5 text-foreground"
+        data-log-hit
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 export const route = {
   path: "/tunneldeck/logs",
   title: "运行日志",
   icon: "ScrollText",
   group: "应用",
   order: 13,
-  desc: "实时查看 cloudflared 的 stdout/stderr，支持级别筛选、搜索、暂停、复制与清空。",
+  desc: "实时查看 cloudflared 的 stdout/stderr，支持级别筛选、搜索高亮、暂停、复制、导出与清空。",
   status: "keep",
   edition: "suite",
 } as const;
@@ -142,9 +167,13 @@ export default function TunnelDeckLogsPage() {
   const [autoScroll, setAutoScroll] = React.useState(true);
   const [level, setLevel] = React.useState<LevelFilter>("all");
   const [query, setQuery] = React.useState("");
+  // 搜索是纯前端过滤：用 deferred 值让输入保持跟手，命中计数滞后一帧可接受。
+  const deferredQuery = React.useDeferredValue(query);
   const [confirmingClear, setConfirmingClear] = React.useState(false);
   const [clearing, setClearing] = React.useState(false);
   const [copying, setCopying] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
+  const [exported, setExported] = React.useState<LogExportResult | null>(null);
   const [clearedAt, setClearedAt] = React.useState<string | null>(null);
   const viewportRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -177,7 +206,7 @@ export default function TunnelDeckLogsPage() {
   const truncated = logs.length > lineCap;
 
   const filtered = React.useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+    const keyword = deferredQuery.trim().toLowerCase();
     return visibleLogs.filter((line) => {
       if (level !== "all" && line.level !== level) return false;
       if (keyword && !line.message.toLowerCase().includes(keyword)) {
@@ -185,7 +214,7 @@ export default function TunnelDeckLogsPage() {
       }
       return true;
     });
-  }, [visibleLogs, level, query]);
+  }, [visibleLogs, level, deferredQuery]);
 
   React.useEffect(() => {
     if (!autoScroll || paused) return;
@@ -227,6 +256,30 @@ export default function TunnelDeckLogsPage() {
       });
     } finally {
       setCopying(false);
+    }
+  }
+
+  async function exportFiltered(): Promise<void> {
+    if (!tunnelId) return;
+    setExporting(true);
+    try {
+      const result = await tunnelDeckActions.exportLogs(
+        tunnelId,
+        logsToText(filtered),
+      );
+      setExported(result);
+      notify({
+        title: `已导出 ${result.lines} 条日志`,
+        description: result.path,
+      });
+    } catch (error) {
+      notify({
+        title: "导出失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -294,6 +347,16 @@ export default function TunnelDeckLogsPage() {
             >
               <Copy aria-hidden="true" />
               复制可见
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={exporting || filtered.length === 0}
+              aria-label="导出筛选结果"
+              onClick={() => void exportFiltered()}
+            >
+              <Download aria-hidden="true" />
+              {exporting ? "导出中…" : "导出"}
             </Button>
             <Button
               type="button"
@@ -442,8 +505,14 @@ export default function TunnelDeckLogsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-            <Badge variant="outline" className="num">
-              {filtered.length} / {visibleLogs.length} 行
+            <Badge
+              variant="outline"
+              className="num"
+              data-log-count
+              data-log-matched={filtered.length}
+              data-log-total={visibleLogs.length}
+            >
+              {filtered.length} / {visibleLogs.length} 条
             </Badge>
             {truncated ? (
               <Badge variant="secondary" className="num" data-log-truncated>
@@ -470,6 +539,15 @@ export default function TunnelDeckLogsPage() {
             {clearedAt ? (
               <span className="num">
                 上次清空：{formatClock(clearedAt)}
+              </span>
+            ) : null}
+            {exported ? (
+              <span
+                className="max-w-full truncate font-mono"
+                title={exported.path}
+                data-export-path
+              >
+                已导出 {exported.lines} 条 → {exported.path}
               </span>
             ) : null}
           </div>
@@ -504,7 +582,7 @@ export default function TunnelDeckLogsPage() {
                     </span>
                     {levelBadge(line.level)}
                     <span className="break-all whitespace-pre-wrap text-foreground">
-                      {line.message}
+                      {highlightMessage(line.message, deferredQuery)}
                       {line.stream === "stderr" ? (
                         <span className="ml-2 text-muted-foreground">
                           [stderr]

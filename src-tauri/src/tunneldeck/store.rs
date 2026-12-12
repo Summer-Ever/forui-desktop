@@ -56,6 +56,14 @@ impl DeckPaths {
             .join(format!("{}.log", sanitize_file_name(name)))
     }
 
+    /// 导出日志（`td_export_logs`）的落盘目录：`%APPDATA%\TunnelDeck\logs\exports`。
+    ///
+    /// 刻意与 [`Self::log_file`] 平级的子目录，避免导出的筛选结果被下一次
+    /// `td_clear_log` 或 cloudflared 的追加写覆盖。
+    pub fn exports_dir(&self) -> PathBuf {
+        self.logs_dir().join("exports")
+    }
+
     pub fn ensure_dirs(&self) -> Result<(), String> {
         fs::create_dir_all(&self.root)
             .map_err(|err| format!("创建目录失败 {}: {err}", self.root.display()))?;
@@ -63,6 +71,8 @@ impl DeckPaths {
             .map_err(|err| format!("创建目录失败 {}: {err}", self.tunnels_dir().display()))?;
         fs::create_dir_all(self.logs_dir())
             .map_err(|err| format!("创建目录失败 {}: {err}", self.logs_dir().display()))?;
+        fs::create_dir_all(self.exports_dir())
+            .map_err(|err| format!("创建目录失败 {}: {err}", self.exports_dir().display()))?;
         Ok(())
     }
 }

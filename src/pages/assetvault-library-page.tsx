@@ -14,6 +14,7 @@ import {
   Download,
   FolderSearch,
   HardDriveDownload,
+  Images,
   RefreshCw,
   Save,
   Settings2,
@@ -93,6 +94,10 @@ export function AssetVaultLibraryPage() {
     React.useState<"merge" | "replace">("merge");
   const [transferBusy, setTransferBusy] = React.useState(false);
   const [lastTransfer, setLastTransfer] = React.useState<string | null>(null);
+  const [thumbBusy, setThumbBusy] = React.useState(false);
+  const [lastThumbRebuild, setLastThumbRebuild] = React.useState<string | null>(
+    null,
+  );
 
   React.useEffect(() => {
     if (initialized || !ready) return;
@@ -250,6 +255,35 @@ export function AssetVaultLibraryPage() {
       });
     } finally {
       setTransferBusy(false);
+    }
+  }
+
+  async function handleRebuildThumbnails() {
+    if (thumbBusy) return;
+    setThumbBusy(true);
+    try {
+      const report = await assetVaultStore.rebuildThumbnails();
+      const summary = `重建 ${report.rebuilt} / 跳过 ${report.skipped} / 失败 ${report.failed}（共扫描 ${report.scanned} 项）`;
+      const extra =
+        report.details.length > 0
+          ? ` · ${report.details.slice(-2).join("；")}`
+          : "";
+      setLastThumbRebuild(`${summary}${extra}`);
+      notify({
+        title:
+          report.rebuilt > 0
+            ? `已重建 ${report.rebuilt} 张缩略图`
+            : "没有需要重建的缩略图",
+        description: summary,
+      });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "重建缩略图失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setThumbBusy(false);
     }
   }
 
@@ -591,6 +625,51 @@ export function AssetVaultLibraryPage() {
             {lastTransfer ? (
               <p className="num break-all rounded-md bg-secondary/50 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground">
                 {lastTransfer}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="flex flex-col gap-3 rounded-xl border border-border bg-card/40 p-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Images className="size-3.5 text-muted-foreground" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  缩略图
+                </h3>
+              </div>
+              <Badge variant="outline" className="num">
+                {status?.thumbnails ?? 0} 张缓存
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              扫描全库未删除资产，为「没有缩略图 / 缩略图文件丢失」且源文件仍存在的资产
+              重新生成 <span className="num">thumbs/&lt;id&gt;.webp</span>
+              ，并把新路径写回库索引。视频与未知类型没有可用缩略图时会跳过。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                disabled={!ready || thumbBusy}
+                onClick={() => void handleRebuildThumbnails()}
+              >
+                {thumbBusy ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Images className="size-3.5" />
+                )}
+                {thumbBusy ? "正在重建…" : "重建全库缩略图"}
+              </Button>
+              {thumbBusy ? (
+                <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                  <RefreshCw className="size-3 animate-spin" />
+                  正在为缺失缩略图的资产生成…
+                </span>
+              ) : null}
+            </div>
+            {lastThumbRebuild ? (
+              <p className="num break-all rounded-md bg-secondary/50 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground">
+                {lastThumbRebuild}
               </p>
             ) : null}
           </section>

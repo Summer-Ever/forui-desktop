@@ -261,7 +261,7 @@ fn ingest_one(root: &Path, source: &Path, copy: bool) -> Result<ImportedFile, St
 
 /// 缩略图落在库根（不是 app_config_dir）：随库走，换机器/换根目录也不丢。
 /// 返回 `(路径, 宽, 高)`；宽高从生成的 webp 头里读，读不到就是 None。
-fn build_thumbnail(
+pub(crate) fn build_thumbnail(
     root: &Path,
     target: &Path,
     stem: &str,

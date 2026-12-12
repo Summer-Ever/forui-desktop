@@ -207,3 +207,18 @@ export const SERVICE_PRESETS = [
   { value: "http_status:404", label: "固定状态码 · 兜底" },
   { value: "unix:/run/app.sock", label: "Unix Socket" },
 ] as const;
+
+/** 单次 TCP 可达性探测的结果（`td_check_endpoint`）。 */
+export type TcpProbe = {
+  ok: boolean;
+  elapsedMs: number;
+  error: string | null;
+};
+
+/** 导出筛选日志的落盘结果（`td_export_logs`）。 */
+export type LogExportResult = {
+  /** 绝对路径，界面直接展示。 */
+  path: string;
+  bytes: number;
+  lines: number;
+};

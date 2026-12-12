@@ -8,9 +8,11 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::assetvault::probe::{probe_media, webp_dimensions};
+use crate::assetvault::probe::{kind_of, probe_media, webp_dimensions, MediaKind};
+use crate::assetvault::store;
 use crate::assetvault::types::ThumbnailMeta;
 use crate::assetvault::util::{base64_encode, epoch_ms, hidden_cmd, sanitize_file_stem};
 
@@ -280,4 +282,361 @@ fn thumbnail_dimensions(path: &Path) -> Result<(u32, u32), String> {
         "无法确定缩略图尺寸: {}",
         path.to_string_lossy()
     ))
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 3：全库缩略图重建                                             */
+/* ------------------------------------------------------------------ */
+
+/// `assetvault_rebuild_thumbnails` 的返回结构（serde camelCase）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbRebuildReport {
+    pub scanned: usize,
+    pub rebuilt: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub details: Vec<String>,
+}
+
+/// 遍历库内所有未删除资产，为「`thumbPath` 为空 / 指向的文件不存在」且源文件存在的
+/// 条目重建缩略图。
+///
+/// 生成逻辑与导入完全一致（`ingest::build_thumbnail`，落 `<root>/thumbs/<前缀>/<id>.webp`），
+/// 重建后把新的 `thumbPath` 与 `thumbnails` 记录写回 `<root>/assetvault-library.json`，
+/// 前端 refetch 索引即可看到缩略图。视频/未知类型、源文件缺失、已有可用缩略图的计入 skipped。
+#[tauri::command]
+pub async fn assetvault_rebuild_thumbnails(root: String) -> Result<ThumbRebuildReport, String> {
+    tauri::async_runtime::spawn_blocking(move || rebuild_thumbnails(&root))
+        .await
+        .map_err(|err| format!("rebuild thumbnails task failed: {err}"))?
+}
+
+fn rebuild_thumbnails(root: &str) -> Result<ThumbRebuildReport, String> {
+    let mut report = ThumbRebuildReport {
+        scanned: 0,
+        rebuilt: 0,
+        skipped: 0,
+        failed: 0,
+        details: Vec::new(),
+    };
+    let trimmed = root.trim();
+    if trimmed.is_empty() {
+        return Err("库根为空，无法重建缩略图".to_string());
+    }
+    let root_path = PathBuf::from(trimmed);
+    let Some(text) = store::load(trimmed)? else {
+        report
+            .details
+            .push("库文件不存在，没有可重建的资产".to_string());
+        return Ok(report);
+    };
+    let mut doc: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| format!("库索引不是合法 JSON，已拒绝重建: {err}"))?;
+
+    // 重建成功的条目先在子作用域里收集，循环结束后再写回 thumbnails 映射（借用检查）。
+    let mut rebuilt: Vec<(String, String, u32, u32)> = Vec::new();
+    {
+        let Some(items) = doc.get_mut("assets").and_then(|value| value.as_array_mut()) else {
+            report
+                .details
+                .push("库文件里没有 assets 数组，未做任何修改".to_string());
+            return Ok(report);
+        };
+        for item in items.iter_mut() {
+            if item
+                .get("isDeleted")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            report.scanned += 1;
+            let id = item
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let file_path = item
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = item
+                .get("originalName")
+                .and_then(|value| value.as_str())
+                .unwrap_or(file_path.as_str())
+                .to_string();
+            let thumb = item
+                .get("thumbPath")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            // 已有可用缩略图：保持原样。
+            if !thumb.trim().is_empty() && Path::new(&thumb).is_file() {
+                report.skipped += 1;
+                continue;
+            }
+            if id.is_empty() || file_path.is_empty() {
+                report.skipped += 1;
+                report
+                    .details
+                    .push(format!("跳过（缺少 id / path）：{name}"));
+                continue;
+            }
+            let source = Path::new(&file_path);
+            if !source.is_file() {
+                report.skipped += 1;
+                report
+                    .details
+                    .push(format!("跳过（源文件不存在）：{file_path}"));
+                continue;
+            }
+            let declared = item
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let supported = match declared.as_str() {
+                "image" | "video" => true,
+                _ => matches!(kind_of(source), MediaKind::Image | MediaKind::Video),
+            };
+            if !supported {
+                report.skipped += 1;
+                report.details.push(format!(
+                    "跳过（类型 {} 不生成缩略图）：{name}",
+                    if declared.is_empty() {
+                        "unknown"
+                    } else {
+                        declared.as_str()
+                    }
+                ));
+                continue;
+            }
+            let stem = sanitize_file_stem(&id).unwrap_or_else(|| id.clone());
+            match crate::assetvault::ingest::build_thumbnail(&root_path, source, &stem) {
+                Some((output, width, height)) => {
+                    let output_path = output.to_string_lossy().into_owned();
+                    item["thumbPath"] = serde_json::Value::String(output_path.clone());
+                    rebuilt.push((
+                        id.clone(),
+                        output_path.clone(),
+                        width.unwrap_or(0),
+                        height.unwrap_or(0),
+                    ));
+                    report.rebuilt += 1;
+                    report
+                        .details
+                        .push(format!("重建成功：{name} -> {output_path}"));
+                }
+                None => {
+                    report.failed += 1;
+                    report
+                        .details
+                        .push(format!("重建失败（ffmpeg 不可用或源文件损坏）：{name}"));
+                }
+            }
+        }
+    }
+
+    if !rebuilt.is_empty() {
+        if let Some(map) = doc
+            .get_mut("thumbnails")
+            .and_then(|value| value.as_object_mut())
+        {
+            let generated_at = epoch_ms(SystemTime::now());
+            for (id, path, width, height) in &rebuilt {
+                map.insert(
+                    id.clone(),
+                    serde_json::json!({
+                        "assetId": id,
+                        "path": path,
+                        "width": width,
+                        "height": height,
+                        "generatedAt": generated_at,
+                    }),
+                );
+            }
+        }
+        if let Some(object) = doc.as_object_mut() {
+            let revision = object
+                .get("revision")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            object.insert(
+                "revision".to_string(),
+                serde_json::json!(revision + 1),
+            );
+            object.insert(
+                "lastIndexedAt".to_string(),
+                serde_json::json!(epoch_ms(SystemTime::now())),
+            );
+        }
+        let payload = serde_json::to_string(&doc)
+            .map_err(|err| format!("序列化库索引失败: {err}"))?;
+        store::save(trimmed, &payload)?;
+    }
+
+    if report.details.len() > 40 {
+        report.details.truncate(40);
+        report.details.push("……（更多明细已省略）".to_string());
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "assetvault-thumb-test-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    /// 工程不依赖 image crate：用 PATH 上的 ffmpeg 生成测试 PNG。
+    fn write_png(path: &Path, width: u32, height: u32) -> bool {
+        let output = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color=c=seagreen:s={width}x{height}"),
+                "-frames:v",
+                "1",
+            ])
+            .arg(path)
+            .output();
+        matches!(output, Ok(result) if result.status.success())
+    }
+
+    fn asset_json(id: &str, path: &Path, kind: &str, thumb: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "projectId": null,
+            "path": path.to_string_lossy(),
+            "originalName": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            "alias": null,
+            "note": null,
+            "tags": [],
+            "type": kind,
+            "role": "material",
+            "size": 1,
+            "modifiedAt": 0,
+            "addedAt": 0,
+            "width": null,
+            "height": null,
+            "durationMs": null,
+            "thumbPath": thumb,
+            "isMissing": false,
+            "isDeleted": false,
+            "deletedAt": null
+        })
+    }
+
+    fn write_library(root: &Path, assets: Vec<serde_json::Value>) {
+        let library = serde_json::json!({
+            "version": 1,
+            "settings": {
+                "root": root.to_string_lossy(),
+                "ignoreRules": [],
+                "thumbnailSize": 512,
+                "watchFolders": false,
+                "importMode": "reference",
+                "lastView": null,
+                "trashOptions": null
+            },
+            "projects": [],
+            "assets": assets,
+            "thumbnails": {},
+            "lastIndexedAt": null,
+            "revision": 3
+        });
+        std::fs::write(
+            root.join("assetvault-library.json"),
+            library.to_string(),
+        )
+        .expect("write library json");
+    }
+
+    fn read_library(root: &Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(root.join("assetvault-library.json"))
+            .expect("read library json");
+        serde_json::from_str(&text).expect("parse library json")
+    }
+
+    #[test]
+    fn rebuild_fills_missing_thumbnail_and_writes_back() {
+        let root = unique_dir("rebuild-root");
+        let source_dir = unique_dir("rebuild-src");
+        let image = source_dir.join("cover.png");
+        if !write_png(&image, 80, 60) {
+            eprintln!("skip: ffmpeg 不可用，无法生成测试 PNG");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&source_dir);
+            return;
+        }
+        write_library(&root, vec![asset_json("av-rebuild1", &image, "image", None)]);
+
+        let report = rebuild_thumbnails(&root.to_string_lossy()).expect("rebuild");
+
+        assert_eq!(report.scanned, 1);
+        assert_eq!(report.rebuilt, 1);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.failed, 0);
+        let library = read_library(&root);
+        let thumb = library["assets"][0]["thumbPath"]
+            .as_str()
+            .expect("thumbPath written back");
+        assert!(Path::new(thumb).is_file(), "thumbnail exists: {thumb}");
+        assert_eq!(
+            library["thumbnails"]["av-rebuild1"]["path"].as_str(),
+            Some(thumb)
+        );
+        assert_eq!(library["revision"].as_u64(), Some(4));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&source_dir);
+    }
+
+    #[test]
+    fn rebuild_skips_missing_source_unknown_type_and_trashed() {
+        let root = unique_dir("rebuild-skip");
+        let source_dir = unique_dir("rebuild-skip-src");
+        let exe = source_dir.join("setup.exe");
+        std::fs::write(&exe, b"not a media file").expect("write exe");
+        let missing = source_dir.join("gone.png");
+        let mut trashed = asset_json("av-trashed", &exe, "image", None);
+        trashed["isDeleted"] = serde_json::Value::Bool(true);
+        write_library(
+            &root,
+            vec![
+                asset_json("av-missing", &missing, "image", None),
+                asset_json("av-exe", &exe, "other", None),
+                trashed,
+            ],
+        );
+
+        let report = rebuild_thumbnails(&root.to_string_lossy()).expect("rebuild");
+
+        assert_eq!(report.scanned, 2, "已删除资产不计入 scanned");
+        assert_eq!(report.rebuilt, 0);
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.failed, 0);
+        // 没有重建成功时不改写库文件（revision 保持原值）。
+        assert_eq!(read_library(&root)["revision"].as_u64(), Some(3));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&source_dir);
+    }
 }
