@@ -48,6 +48,7 @@ import {
   saveLogTunnelId,
 } from "@/apps/tunneldeck/persistence";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
+import { ConfirmStopDialog } from "@/apps/tunneldeck/confirm-stop-dialog";
 import {
   CLOUDFLARED_SOURCE_LABEL,
   RUN_STATE_LABEL,
@@ -111,6 +112,7 @@ export default function TunnelDeckDetailPage() {
   const deck = useTunnelDeck();
   const [tunnelId] = React.useState(() => loadActiveTunnelId());
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
+  const [confirmingStop, setConfirmingStop] = React.useState(false);
   const [removeRemote, setRemoveRemote] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [editingCatchAll, setEditingCatchAll] = React.useState(false);
@@ -167,6 +169,11 @@ export default function TunnelDeckDetailPage() {
 
   async function runToggle(): Promise<void> {
     if (!tunnel) return;
+    // confirm_before_stop=true 时停止先弹「停止隧道？」，启动照旧直接执行。
+    if (isActive(tunnel.state) && deck.settings.confirmBeforeStop) {
+      setConfirmingStop(true);
+      return;
+    }
     try {
       await tunnelDeckActions.toggle(tunnel.id);
       notify({
@@ -174,6 +181,20 @@ export default function TunnelDeckDetailPage() {
           ? `已请求停止 ${tunnel.name}`
           : `已请求启动 ${tunnel.name}`,
       });
+    } catch (error) {
+      notify({
+        title: "操作失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    }
+  }
+
+  async function stopTunnel(): Promise<void> {
+    if (!tunnel) return;
+    try {
+      await tunnelDeckActions.stop(tunnel.id);
+      notify({ title: `已请求停止 ${tunnel.name}` });
     } catch (error) {
       notify({
         title: "操作失败",
@@ -851,6 +872,16 @@ export default function TunnelDeckDetailPage() {
           ) : null}
         </CardContent>
       </Card>
+
+      <ConfirmStopDialog
+        open={confirmingStop}
+        names={[tunnel.name]}
+        onCancel={() => setConfirmingStop(false)}
+        onConfirm={() => {
+          setConfirmingStop(false);
+          void stopTunnel();
+        }}
+      />
     </div>
   );
 }

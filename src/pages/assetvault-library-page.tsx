@@ -11,12 +11,14 @@ import {
   AlertTriangle,
   Boxes,
   Database,
+  Download,
   FolderSearch,
   HardDriveDownload,
   RefreshCw,
   Save,
   Settings2,
   Trash2,
+  Upload,
 } from "lucide-react";
 
 import { SectionHeader } from "@/components/section-header";
@@ -42,12 +44,12 @@ import {
 } from "@/components/ui/tooltip";
 import { notify } from "@/lib/notify";
 
-import { formatDateTime } from "@/apps/assetvault/format";
+import { formatBytes, formatDateTime } from "@/apps/assetvault/format";
 import {
   assetVaultStore,
   useLibrary,
 } from "@/apps/assetvault/library-store";
-import { pickDirectory } from "@/apps/assetvault/tauri-bridge";
+import { pickDirectory, pickFiles } from "@/apps/assetvault/tauri-bridge";
 import {
   IMPORT_MODE_HINT,
   IMPORT_MODE_LABEL,
@@ -87,6 +89,10 @@ export function AssetVaultLibraryPage() {
   const [initialized, setInitialized] = React.useState(false);
   const [rebuilding, setRebuilding] = React.useState(false);
   const [confirmPurge, setConfirmPurge] = React.useState(false);
+  const [transferMode, setTransferMode] =
+    React.useState<"merge" | "replace">("merge");
+  const [transferBusy, setTransferBusy] = React.useState(false);
+  const [lastTransfer, setLastTransfer] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (initialized || !ready) return;
@@ -171,6 +177,80 @@ export function AssetVaultLibraryPage() {
     setTrashMode(settings.trashOptions?.mode ?? "move");
     setDeleteOnPurge(settings.trashOptions?.deleteFilesOnPurge ?? true);
     notify({ title: "已恢复为当前已保存设置" });
+  }
+
+  async function handleExportLibrary() {
+    const picked = await pickDirectory();
+    if (!picked.data) {
+      notify({
+        title: picked.mocked ? "浏览器环境无法选择目录" : "已取消导出",
+        description: picked.mocked
+          ? "桌面宿主下会写出 assetvault-library-<时间>.json 并复制缩略图。"
+          : undefined,
+      });
+      return;
+    }
+    setTransferBusy(true);
+    try {
+      const report = await assetVaultStore.exportLibraryTo(picked.data);
+      const text = `JSON ${formatBytes(report.bytes)} · ${report.assets} 资产 / ${report.projects} 项目 · 缩略图 ${report.thumbFiles} 个（${formatBytes(report.thumbBytes)}）→ ${report.path}`;
+      setLastTransfer(text);
+      notify({ title: "库已导出", description: text });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "导出失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
+  async function handleImportLibrary() {
+    const picked = await pickFiles();
+    const file = picked.data?.find((path) =>
+      path.toLowerCase().endsWith(".json"),
+    );
+    if (!file) {
+      notify({
+        destructive: true,
+        title: "请选择导出的 assetvault-library-*.json",
+        description: picked.mocked
+          ? "浏览器环境无法读取磁盘路径，请在桌面宿主里导入。"
+          : undefined,
+      });
+      return;
+    }
+    if (
+      transferMode === "replace" &&
+      !window.confirm(
+        "替换会先备份当前库，再用导入文件覆盖项目 / 资产 / 缩略图索引（库根目录保持不变）。继续？",
+      )
+    ) {
+      return;
+    }
+    setTransferBusy(true);
+    try {
+      const report = await assetVaultStore.importLibraryFrom(
+        file,
+        transferMode,
+      );
+      const text =
+        transferMode === "merge"
+          ? `合并：新增 ${report.merged}，跳过重复 ${report.skipped}；当前 ${report.assets} 资产 / ${report.projects} 项目 / ${report.thumbnails} 缩略图；复制缩略图 ${report.thumbFiles} 个`
+          : `替换：当前 ${report.assets} 资产 / ${report.projects} 项目 / ${report.thumbnails} 缩略图；已备份到 ${report.backupPath ?? "（无旧库，未备份）"}`;
+      setLastTransfer(text);
+      notify({ title: "库已导入", description: text });
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "导入失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setTransferBusy(false);
+    }
   }
 
   return (
@@ -447,6 +527,72 @@ export function AssetVaultLibraryPage() {
                 撤销修改
               </Button>
             </div>
+          </section>
+
+          <section className="flex flex-col gap-3 rounded-xl border border-border bg-card/40 p-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Download className="size-3.5 text-muted-foreground" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  导出 / 导入
+                </h3>
+              </div>
+              <Badge variant="outline" className="num">
+                JSON + 缩略图
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              导出一个自包含目录（库 JSON + 扁平化的缩略图），可在另一台机器上导入。
+              合并按「路径 + 大小 + 修改时间」去重；替换会先备份当前库。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl<"merge" | "replace">
+                label="导入方式"
+                value={transferMode}
+                disabled={!ready || transferBusy}
+                onValueChange={(value) => setTransferMode(value)}
+                options={[
+                  { value: "merge", label: "合并" },
+                  { value: "replace", label: "替换" },
+                ]}
+              />
+              <span className="text-2xs text-muted-foreground">
+                {transferMode === "merge"
+                  ? "保留现有数据，只补缺失项与缩略图"
+                  : "覆盖前自动备份为 assetvault-library.bak-<时间>.json"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                disabled={!ready || transferBusy}
+                onClick={() => void handleExportLibrary()}
+              >
+                <Download className="size-3.5" />
+                导出库…
+              </Button>
+              <Button
+                variant="outline"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                disabled={!ready || transferBusy}
+                onClick={() => void handleImportLibrary()}
+              >
+                <Upload className="size-3.5" />
+                导入库…
+              </Button>
+              {transferBusy ? (
+                <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                  <RefreshCw className="size-3 animate-spin" />
+                  处理中…
+                </span>
+              ) : null}
+            </div>
+            {lastTransfer ? (
+              <p className="num break-all rounded-md bg-secondary/50 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground">
+                {lastTransfer}
+              </p>
+            ) : null}
           </section>
 
           <section className="flex flex-col gap-3 rounded-xl border border-border bg-card/40 p-3">

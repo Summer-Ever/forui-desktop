@@ -80,7 +80,10 @@ fn refresh_credentials(state: &mut DeckState) {
 }
 
 /// 把已退出的 cloudflared 标回 stopped（进程句柄来自本进程的 spawn）。
-fn reconcile(state: &mut DeckState) {
+///
+/// 每次检测到退出都会交给 [`super::runtime::note_exit`] 记账：用户主动停止的
+/// 隧道（`user_stopped`）不重连；其余在 `auto_reconnect=true` 时进入重连等待。
+pub(crate) fn reconcile(state: &mut DeckState) {
     let ids: Vec<String> = state
         .processes
         .iter()
@@ -107,6 +110,8 @@ fn reconcile(state: &mut DeckState) {
                     None => "cloudflared 进程已退出".to_string(),
                 });
             }
+            // 自然退出/崩溃 → 交给运行时决定是否自动重连。
+            super::runtime::note_exit(state, &id, code);
         }
     }
 }
@@ -289,7 +294,15 @@ pub async fn td_save_settings(settings: TunnelDeckSettings) -> Result<TunnelDeck
     run_blocking(move || {
         let mut state = store::deck()?;
         ensure_loaded(&mut state)?;
-        state.settings = store::clamp_settings(settings);
+        let next = store::clamp_settings(settings);
+        // launch_at_login 是系统级副作用：先真正写/删 HKCU Run 项，失败就让整次
+        // 保存失败，避免界面显示「已开启」而注册表里没有。
+        if next.launch_at_login {
+            super::login_item::apply(true)?;
+        } else if state.settings.launch_at_login {
+            super::login_item::apply(false)?;
+        }
+        state.settings = next;
         state.detect_cache = None;
         store::save_settings(&state)?;
         Ok(state.settings.clone())
@@ -321,12 +334,30 @@ pub async fn td_import_legacy_configs(
 }
 
 // ---------------------------------------------------------------------------
+// 启动挂载点
+// ---------------------------------------------------------------------------
+
+/// 启动时自动拉起 + 自动重连监管线程。
+///
+/// `lib.rs` 的 `setup` 里调用（规格要求的唯一挂载点）；内部起线程，所以不会
+/// 阻塞窗口显示，`start_tunnels_on_launch=false` 时只跑重连监管。
+pub fn autostart_tunnels(app: &AppHandle) {
+    super::runtime::start(app.clone());
+}
+
+// ---------------------------------------------------------------------------
 // 内部实现
 // ---------------------------------------------------------------------------
 
-fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
+pub(crate) fn start_impl(
+    app: &AppHandle,
+    state: &mut DeckState,
+    id: &str,
+) -> Result<TunnelInfo, String> {
     ensure_loaded(state)?;
     reconcile(state);
+    // 手动/自启/重连拉起都表示「用户不再要求这条隧道停止」。
+    state.user_stopped.remove(id);
     let index = store::find_tunnel(&state.tunnels, id)?;
     // 与 mock 语义一致：已在运行/启动中时幂等返回，不报错。
     if matches!(
@@ -402,6 +433,9 @@ fn start_impl(app: &AppHandle, state: &mut DeckState, id: &str) -> Result<Tunnel
 
 fn stop_impl(state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
     ensure_loaded(state)?;
+    // 先记下「这是用户主动停止」：即使随后进程以非 0 退出码结束，也不触发自动重连。
+    state.user_stopped.insert(id.to_string());
+    state.reconnects.remove(id);
     let index = store::find_tunnel(&state.tunnels, id)?;
     let pid = state.tunnels[index]
         .pid

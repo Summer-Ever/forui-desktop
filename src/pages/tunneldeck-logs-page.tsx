@@ -166,16 +166,26 @@ export default function TunnelDeckLogsPage() {
   }, [tunnelId, paused, clearedAt]);
 
   const logs = deck.logs;
+
+  // 设置项 log_buffer_lines 决定渲染上限（100–5000）；后端一次最多给 5000 行，
+  // 超出上限时只渲染最新的 N 行，并在下方提示「已截断到 N 行」。
+  const lineCap = Math.min(5000, Math.max(100, deck.settings.logBufferLines));
+  const visibleLogs = React.useMemo(
+    () => (logs.length > lineCap ? logs.slice(logs.length - lineCap) : logs),
+    [logs, lineCap],
+  );
+  const truncated = logs.length > lineCap;
+
   const filtered = React.useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return logs.filter((line) => {
+    return visibleLogs.filter((line) => {
       if (level !== "all" && line.level !== level) return false;
       if (keyword && !line.message.toLowerCase().includes(keyword)) {
         return false;
       }
       return true;
     });
-  }, [logs, level, query]);
+  }, [visibleLogs, level, query]);
 
   React.useEffect(() => {
     if (!autoScroll || paused) return;
@@ -190,19 +200,19 @@ export default function TunnelDeckLogsPage() {
       warn: 0,
       error: 0,
     };
-    for (const line of logs) result[line.level] += 1;
+    for (const line of visibleLogs) result[line.level] += 1;
     return result;
-  }, [logs]);
+  }, [visibleLogs]);
 
   const highest = React.useMemo<RuntimeLogLevel | null>(() => {
     let result: RuntimeLogLevel | null = null;
-    for (const line of logs) {
+    for (const line of visibleLogs) {
       if (result === null || LEVEL_ORDER[line.level] > LEVEL_ORDER[result]) {
         result = line.level;
       }
     }
     return result;
-  }, [logs]);
+  }, [visibleLogs]);
 
   async function copyVisible(): Promise<void> {
     setCopying(true);
@@ -433,8 +443,13 @@ export default function TunnelDeckLogsPage() {
 
           <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
             <Badge variant="outline" className="num">
-              {filtered.length} / {logs.length} 行
+              {filtered.length} / {visibleLogs.length} 行
             </Badge>
+            {truncated ? (
+              <Badge variant="secondary" className="num" data-log-truncated>
+                已截断到 {lineCap} 行
+              </Badge>
+            ) : null}
             <Badge variant="outline" className="num">
               调试 {counts.debug}
             </Badge>
@@ -503,8 +518,9 @@ export default function TunnelDeckLogsPage() {
           </div>
 
           <span className="text-2xs text-muted-foreground">
-            只保留最近 {deck.settings.logBufferLines} 行（设置页可调）；
-            更大的历史请直接查看日志文件。
+            按设置页「日志保留行数」只渲染最近 {lineCap} 行
+            {truncated ? `（已截断到 ${lineCap} 行）` : ""}
+            ；更大的历史请直接查看日志文件。
           </span>
         </CardContent>
       </Card>

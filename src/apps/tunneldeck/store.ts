@@ -23,6 +23,12 @@ import { DEFAULT_SETTINGS } from "./types";
 export type DeckLoadStatus = "loading" | "ready" | "error";
 export type LogLoadStatus = "idle" | "loading" | "ready" | "error";
 
+/**
+ * 日志一次从后端读取的上限。设置项 `log_buffer_lines` 只决定**渲染**多少行，
+ * 所以这里固定拉满后端上限（logs.rs 的 MAX_READ_LINES = 5000），页面再按设置截断。
+ */
+const LOG_FETCH_LIMIT = 5000;
+
 export interface TunnelDeckState {
   status: DeckLoadStatus;
   error: string | null;
@@ -256,10 +262,7 @@ export const tunnelDeckActions = {
       commit({ logsFor: id, logsStatus: "loading", logsError: null });
     }
     try {
-      const lines = await getBackend().readLog(
-        id,
-        Math.max(100, state.settings.logBufferLines),
-      );
+      const lines = await getBackend().readLog(id, LOG_FETCH_LIMIT);
       if (state.logsFor !== id) return;
       commit({ logs: lines, logsStatus: "ready", logsError: null });
     } catch (error) {

@@ -8,6 +8,8 @@ use super::store;
 use super::types::{LogLevel, LogStream, RuntimeLogLine};
 
 const DEFAULT_MAX_LINES: usize = 2000;
+/// 设置项 `log_buffer_lines` 的允许上限（与 `store::clamp_settings` 的 100–5000 一致）。
+pub const MAX_READ_LINES: usize = 5000;
 const MAX_READ_BYTES: u64 = 1024 * 1024; // 1 MiB
 
 pub fn append_line(path: &Path, stream: StreamKind, line: &str) -> Result<(), String> {
@@ -38,7 +40,7 @@ pub fn clear(path: &Path) -> Result<(), String> {
 }
 
 pub fn read_tail(path: &Path, limit: Option<usize>) -> Result<Vec<RuntimeLogLine>, String> {
-    let max_lines = limit.unwrap_or(DEFAULT_MAX_LINES).clamp(1, DEFAULT_MAX_LINES);
+    let max_lines = limit.unwrap_or(DEFAULT_MAX_LINES).clamp(1, MAX_READ_LINES);
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -18,14 +18,21 @@ import * as React from "react";
 import { createMockLibrary } from "./mock-data";
 import {
   bridgeAvailable,
+  deleteDuplicates,
   deletePaths,
+  exportLibrary,
+  findDuplicates,
+  importLibrary,
   importPaths as bridgeImportPaths,
   loadLibrary,
   movePath,
   readFileMetadata,
   saveLibrary,
   trashPaths,
+  type DuplicateGroup,
   type ImportProgress,
+  type LibraryExportReport,
+  type LibraryImportReport,
 } from "./tauri-bridge";
 import {
   matchesSearch,
@@ -813,6 +820,98 @@ export class AssetVaultStore {
       ),
     }));
     return removed.length;
+  }
+
+  /* ---------------- Phase 2：重复项 / 库导出导入 ---------------- */
+
+  /**
+   * 采样哈希找重复项（Phase 2）：头/中/尾各 64KB + FNV-1a 128bit，Rust 侧计算。
+   * 返回前先 flush，避免 Rust 读到旧索引。
+   */
+  async findDuplicateGroups(): Promise<DuplicateGroup[]> {
+    const snapshot = this.assertReady();
+    await this.flushSave();
+    const result = await findDuplicates(snapshot.settings.root);
+    return result.data;
+  }
+
+  /**
+   * 清理重复项（Phase 2）：只从索引移除，磁盘文件保留。
+   * Rust 返回清理后的完整库 JSON，这里直接 adopt，避免读盘竞态。
+   * 宿主不可用时退化为内存删除。
+   */
+  async deleteDuplicateAssets(
+    keep: readonly string[],
+    remove: readonly string[],
+  ): Promise<{ removed: number; kept: number; mocked: boolean }> {
+    const snapshot = this.assertReady();
+    await this.flushSave();
+    const result = await deleteDuplicates(
+      snapshot.settings.root,
+      keep,
+      remove,
+    );
+    if (!result.data) {
+      return {
+        removed: this.removeAssetsFromIndex(remove),
+        kept: keep.length,
+        mocked: true,
+      };
+    }
+    if (!this.adoptLibraryJson(result.data.libraryJson)) {
+      throw new Error("已清理重复项，但前端刷新索引失败，请重新打开素材库");
+    }
+    return {
+      removed: result.data.removed,
+      kept: result.data.kept,
+      mocked: false,
+    };
+  }
+
+  /** 导出库 JSON + 缩略图到目标目录（Phase 2）。 */
+  async exportLibraryTo(destDir: string): Promise<LibraryExportReport> {
+    const snapshot = this.assertReady();
+    await this.flushSave();
+    const result = await exportLibrary(snapshot.settings.root, destDir);
+    if (!result.data) {
+      throw new Error("桌面宿主不可用，导出的库不会包含缩略图");
+    }
+    return result.data;
+  }
+
+  /**
+   * 从导出的库 JSON 导入（Phase 2）。
+   * `merge`：并集去重（path+size+mtime）；`replace`：先备份旧库再整体替换。
+   */
+  async importLibraryFrom(
+    srcJson: string,
+    mode: "merge" | "replace",
+  ): Promise<LibraryImportReport> {
+    const snapshot = this.assertReady();
+    await this.flushSave();
+    const result = await importLibrary(
+      snapshot.settings.root,
+      srcJson,
+      mode,
+    );
+    if (!result.data) {
+      throw new Error("桌面宿主不可用，无法导入库文件");
+    }
+    if (!this.adoptLibraryJson(result.data.libraryJson)) {
+      throw new Error("库已导入，但前端刷新索引失败，请重新打开素材库");
+    }
+    return result.data;
+  }
+
+  private adoptLibraryJson(json: string): boolean {
+    try {
+      const persisted = shapePersisted(JSON.parse(json));
+      if (!persisted) return false;
+      this.applyPersisted(persisted);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /* ---------------- D：真实文件移动 / 删除 ---------------- */

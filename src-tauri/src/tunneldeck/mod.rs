@@ -9,11 +9,15 @@
 //! - cloudflared 子进程带 CREATE_NO_WINDOW；stdout/stderr 由两条读取线程按行
 //!   追加到日志文件（带 ISO 时间戳 + stream 前缀），`td_read_log` 只读尾部。
 //! - `td_login_cloudflare` 按契约返回「未实现」，不起子进程、不伪造成功。
+//! - `runtime` 负责启动自启 / 自动重连 / 关闭到托盘策略；`login_item` 负责
+//!   `launch_at_login` 的 HKCU Run 项（reg.exe 子进程，不新增依赖）。
 
 pub mod commands;
 pub mod detect;
 pub mod import;
+pub mod login_item;
 pub mod logs;
 pub mod process;
+pub mod runtime;
 pub mod store;
 pub mod types;

@@ -33,6 +33,9 @@ export type ImportMode = "reference" | "copy";
 /** 内容密度：紧凑 / 标准 / 宽松。 */
 export type Density = "compact" | "standard" | "relaxed";
 
+/** 浏览页分组方式（spec Phase 2：「分组」视图）。 */
+export type GroupMode = "none" | "project" | "type" | "folder";
+
 /** 库数据的加载状态。 */
 export type LoadState = "idle" | "loading" | "ready" | "error";
 
@@ -156,6 +159,8 @@ export interface LibraryViewState {
   ascending: boolean;
   view: ViewMode;
   density: Density;
+  /** Phase 2：分组方式；旧数据缺失时按 "none" 处理。 */
+  groupBy: GroupMode;
 }
 
 /**
@@ -295,6 +300,13 @@ export const DENSITY_LABEL: Record<Density, string> = {
   compact: "紧凑",
   standard: "标准",
   relaxed: "宽松",
+};
+
+export const GROUP_MODE_LABEL: Record<GroupMode, string> = {
+  none: "不分组",
+  project: "按项目",
+  type: "按类型",
+  folder: "按文件夹",
 };
 
 export const IMPORT_MODE_LABEL: Record<ImportMode, string> = {

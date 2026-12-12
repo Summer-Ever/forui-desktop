@@ -12,9 +12,10 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 mod assetvault;
 mod tunneldeck;
 
-// 窗口生命周期约定：关闭主窗口 = 隐藏到托盘（CloseRequested 中 prevent_close + hide），
-// 进程继续常驻；只有托盘菜单「退出」会把 QUITTING 置 true 后 app.exit(0)。
-// 若将来移除托盘，需要改回“关闭最后一个窗口即进程退出”的 Tauri 默认行为。
+// 窗口生命周期约定：关闭主窗口的语义由 TunnelDeck 设置 `close_to_tray` 决定。
+// true（默认）保持历史行为：CloseRequested 中 prevent_close + hide，进程常驻；
+// false 则关闭按钮 = 直接退出，并与托盘「退出」共用 exit_app()（先同步写窗口
+// 状态，再 app.exit(0)）。命令行 `--tray` 表示启动后直接隐藏到托盘。
 //
 // 窗口尺寸记忆也在本文件：状态文件 app_config_dir()/window-state.json（逻辑像素），
 // 启动时在 win.show() 之前恢复，Resized/Moved 事件 500ms 防抖写盘，最小化不写。
@@ -23,7 +24,7 @@ mod tunneldeck;
 // 静默开关持久化在 app_config_dir()/app-settings.json；命令为 settings_get /
 // settings_set_autostart / settings_set_silent。
 
-/// 托盘「退出」已经发起时置 true，CloseRequested 不再拦截。
+/// 退出已经发起时置 true，CloseRequested 不再拦截（重复退出直接忽略）。
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// 崩溃日志固定写到 %LOCALAPPDATA%\Forui\crash.log；LOCALAPPDATA 缺失时仅 stderr。
@@ -96,6 +97,23 @@ fn show_main_window(app: &tauri::AppHandle) {
     let _ = win.show();
     let _ = win.set_focus();
   }
+}
+
+/// 统一退出路径：托盘「退出」与 `close_to_tray=false` 的关窗都走这里。
+///
+/// 顺序按规格固定：先同步写一次窗口状态，再 app.exit(0)；`QUITTING` 做幂等，
+/// 防止关闭窗口与托盘退出在同一瞬间各退一次。cloudflared 子进程在这里先收掉，
+/// `RunEvent::Exit` 里还会再兜一次（那时进程表已空，是无害的）。
+fn exit_app(app: &tauri::AppHandle) {
+  if QUITTING.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  eprintln!("[forui] exit_app -> 同步写窗口状态并 app.exit(0)");
+  if let Some(win) = app.get_webview_window("main") {
+    write_window_state(app, &win);
+  }
+  tunneldeck::commands::shutdown_all_processes();
+  app.exit(0);
 }
 
 // ===== 窗口尺寸/位置记忆（任务一） =====
@@ -559,13 +577,9 @@ fn setup_tray(app: &tauri::App) {
     .on_menu_event(|app, event| match event.id.as_ref() {
       "tray-open" => show_main_window(app),
       "tray-quit" => {
-        eprintln!("[forui] tray menu 'tray-quit' clicked -> app.exit(0)");
-        QUITTING.store(true, Ordering::SeqCst);
-        // 退出前同步落一次窗口状态（tray-quit 是唯一的正常退出路径）。
-        if let Some(win) = app.get_webview_window("main") {
-          write_window_state(app, &win);
-        }
-        app.exit(0);
+        eprintln!("[forui] tray menu 'tray-quit' clicked -> exit_app");
+        // 与 close_to_tray=false 的关窗路径共用 exit_app（同步写状态 + app.exit(0)）。
+        exit_app(app);
       }
       _ => {}
     })
@@ -628,6 +642,11 @@ pub fn run() {
       assetvault::ops::assetvault_trash_paths,
       assetvault::ops::assetvault_delete_paths,
       assetvault::ops::assetvault_move_path,
+      // AssetVault Phase 2：重复项检测/清理 + 整库导出/导入（spec 3.1/3.2）
+      assetvault::dedupe::assetvault_find_duplicates,
+      assetvault::dedupe::assetvault_delete_duplicates,
+      assetvault::library::assetvault_export_library,
+      assetvault::library::assetvault_import_library,
       // TunnelDeck（15 个命令；契约见 src/apps/tunneldeck/tauri-backend.ts）
       tunneldeck::commands::td_snapshot,
       tunneldeck::commands::td_start_tunnel,
@@ -656,13 +675,20 @@ pub fn run() {
         }
       }
       tauri::WindowEvent::CloseRequested { api, .. } => {
-        if !QUITTING.load(Ordering::SeqCst) {
-          api.prevent_close();
-          if let Some(win) = window.app_handle().get_webview_window(window.label()) {
-            write_window_state(&window.app_handle(), &win);
-          }
-          let _ = window.hide();
+        if QUITTING.load(Ordering::SeqCst) {
+          return;
         }
+        // close_to_tray=false：关闭按钮就是退出应用（读盘失败按 true 处理 = 隐藏）。
+        if window.label() == "main" && !tunneldeck::runtime::close_to_tray_enabled() {
+          eprintln!("[forui] close_to_tray=false -> 关闭窗口即退出应用");
+          exit_app(window.app_handle());
+          return;
+        }
+        api.prevent_close();
+        if let Some(win) = window.app_handle().get_webview_window(window.label()) {
+          write_window_state(&window.app_handle(), &win);
+        }
+        let _ = window.hide();
       }
       _ => {}
     })
@@ -676,10 +702,12 @@ pub fn run() {
       }
 
       // 窗口在 conf 里默认 visible=false，避免首帧白闪。
-      // 静默启动：无头校验环境变量、命令行 --silent、或用户设置 silentStart=true，三者任一即可。
+      // 静默启动：无头校验环境变量、命令行 --silent / --tray、或用户设置 silentStart=true。
       // 渲染与布局照常进行，配合 WebView2 的 --remote-debugging-port 取 CDP 截图。
+      let tray_only = std::env::args().any(|arg| arg == "--tray");
       let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false)
         || std::env::args().any(|arg| arg == "--silent")
+        || tray_only
         || read_app_settings(app.handle()).silent_start;
       if let Some(win) = app.get_webview_window("main") {
         // 尺寸/位置记忆必须在 show() 之前恢复，否则会先按 conf 默认尺寸闪一下。
@@ -692,11 +720,14 @@ pub fn run() {
           // 恢复最大化时 Windows 的 ShowWindow(SW_MAXIMIZE) 可能把隐藏窗口显示出来，
           // 无头模式再藏一次，保证屏幕上不弹窗（最大化状态本身不受影响）。
           let _ = win.hide();
-          eprintln!("[forui] FORUI_HIDDEN=1 -> window stays hidden");
+          eprintln!("[forui] hidden start (--tray/--silent/FORUI_HIDDEN) -> window stays hidden");
         }
       }
 
       setup_tray(app);
+
+      // TunnelDeck：1.5s 后按 start_tunnels_on_launch 自动拉起隧道，并常驻自动重连监管。
+      tunneldeck::commands::autostart_tunnels(app.handle());
 
       Ok(())
     })

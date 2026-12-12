@@ -56,6 +56,11 @@ export const ASSETVAULT_COMMANDS = {
   trashPaths: "assetvault_trash_paths",
   deletePaths: "assetvault_delete_paths",
   movePath: "assetvault_move_path",
+  // Phase 2 新增（去重 / 库导出导入）
+  findDuplicates: "assetvault_find_duplicates",
+  deleteDuplicates: "assetvault_delete_duplicates",
+  exportLibrary: "assetvault_export_library",
+  importLibrary: "assetvault_import_library",
 } as const;
 
 export const ASSETVAULT_WATCH_EVENT = "assetvault://watch";
@@ -592,5 +597,111 @@ export async function movePath(
     from,
     to,
   });
+  return { data: data ?? null, mocked: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 2：重复项检测 / 库导出导入                                    */
+/* ------------------------------------------------------------------ */
+
+export interface DuplicateFile {
+  assetId: string;
+  path: string;
+  size: number;
+  /** epoch ms。 */
+  modifiedAt: number;
+}
+
+export interface DuplicateGroup {
+  /** FNV-1a 128bit 的 32 位十六进制串。 */
+  key: string;
+  /** 组内单个文件字节数。 */
+  size: number;
+  /** 只留一份可回收的字节数。 */
+  reclaimable: number;
+  /** 修改时间新的在前。 */
+  files: DuplicateFile[];
+}
+
+export interface DeleteDuplicatesReport {
+  removed: number;
+  kept: number;
+  /** 清理后的库 JSON；前端直接 adopt。 */
+  libraryJson: string;
+}
+
+export interface LibraryExportReport {
+  path: string;
+  bytes: number;
+  assets: number;
+  projects: number;
+  thumbnails: number;
+  thumbFiles: number;
+  thumbBytes: number;
+  skippedThumbs: number;
+}
+
+export interface LibraryImportReport {
+  mode: "merge" | "replace";
+  merged: number;
+  skipped: number;
+  assets: number;
+  projects: number;
+  thumbnails: number;
+  thumbFiles: number;
+  backupPath: string | null;
+  libraryJson: string;
+}
+
+/** 采样哈希分组（头/中/尾各 64KB，FNV-1a 128bit）；宿主不可用时返回空数组。 */
+export async function findDuplicates(
+  root: string,
+): Promise<BridgeResult<DuplicateGroup[]>> {
+  if (!bridgeAvailable()) return { data: [], mocked: true };
+  const data = await invoke<DuplicateGroup[]>(
+    ASSETVAULT_COMMANDS.findDuplicates,
+    { root },
+  );
+  return { data: data ?? [], mocked: false };
+}
+
+/** 按 id 从索引清理重复项（磁盘文件保留）；返回清理后的库 JSON。 */
+export async function deleteDuplicates(
+  root: string,
+  keep: readonly string[],
+  remove: readonly string[],
+): Promise<BridgeResult<DeleteDuplicatesReport | null>> {
+  if (!bridgeAvailable()) return { data: null, mocked: true };
+  const data = await invoke<DeleteDuplicatesReport>(
+    ASSETVAULT_COMMANDS.deleteDuplicates,
+    { root, keep: [...keep], delete: [...remove] },
+  );
+  return { data: data ?? null, mocked: false };
+}
+
+/** 导出库 JSON + 缩略图到目标目录。 */
+export async function exportLibrary(
+  root: string,
+  destDir: string,
+): Promise<BridgeResult<LibraryExportReport | null>> {
+  if (!bridgeAvailable()) return { data: null, mocked: true };
+  const data = await invoke<LibraryExportReport>(
+    ASSETVAULT_COMMANDS.exportLibrary,
+    { root, destDir },
+  );
+  return { data: data ?? null, mocked: false };
+}
+
+/** 从导出的库 JSON 导入；merge 并集去重，replace 先备份旧库。 */
+export async function importLibrary(
+  root: string,
+  srcJson: string,
+  mode: "merge" | "replace",
+): Promise<BridgeResult<LibraryImportReport | null>> {
+  if (!bridgeAvailable()) return { data: null, mocked: true };
+  const data = await invoke<LibraryImportReport>(
+    ASSETVAULT_COMMANDS.importLibrary,
+    { root, srcJson, mode },
+  );
   return { data: data ?? null, mocked: false };
 }

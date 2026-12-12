@@ -29,7 +29,9 @@
 //! 媒体探测与缩略图复用系统 PATH 上的 `ffmpeg`/`ffprobe`（用户机器已通过 winget 安装）；
 //! 缺失时元数据退化为文件头解析（PNG/JPEG/GIF/BMP），缩略图返回不可用而不是 panic。
 
+pub mod dedupe;
 pub mod ingest;
+pub mod library;
 pub mod meta;
 pub mod ops;
 pub mod pick;

@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 const LIBRARY_FILE: &str = "assetvault-library.json";
 const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Phase 2 的导入/导出/去重也走同一份库文件，所以路径与读写对 crate 内公开。
+pub(crate) fn library_file(root: &str) -> Result<PathBuf, String> {
+    library_path(root)
+}
+
 fn library_path(root: &str) -> Result<PathBuf, String> {
     let trimmed = root.trim();
     if trimmed.is_empty() {
@@ -30,7 +35,7 @@ pub async fn assetvault_load_library(root: String) -> Result<Option<String>, Str
         .map_err(|err| format!("load task failed: {err}"))?
 }
 
-fn load(root: &str) -> Result<Option<String>, String> {
+pub(crate) fn load(root: &str) -> Result<Option<String>, String> {
     let path = library_path(root)?;
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
@@ -61,7 +66,7 @@ pub async fn assetvault_save_library(root: String, json: String) -> Result<(), S
         .map_err(|err| format!("save task failed: {err}"))?
 }
 
-fn save(root: &str, json: &str) -> Result<(), String> {
+pub(crate) fn save(root: &str, json: &str) -> Result<(), String> {
     serde_json::from_str::<serde_json::Value>(json)
         .map_err(|err| format!("库索引不是合法 JSON，已拒绝写盘: {err}"))?;
     let path = library_path(root)?;

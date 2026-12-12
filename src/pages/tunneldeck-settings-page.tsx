@@ -73,6 +73,10 @@ export const icon = route.icon;
 export default function TunnelDeckSettingsPage() {
   const deck = useTunnelDeck();
   const [draft, setDraft] = React.useState<TunnelDeckSettings>(deck.settings);
+  // The store boots with defaults and hydrates asynchronously; keep the draft in
+  // sync with the loaded settings until the user actually edits something,
+  // otherwise the first save would silently persist those defaults.
+  const userEdited = React.useRef(false);
   const [saving, setSaving] = React.useState(false);
   const [detecting, setDetecting] = React.useState(false);
   const [loggingIn, setLoggingIn] = React.useState(false);
@@ -84,11 +88,17 @@ export default function TunnelDeckSettingsPage() {
   );
 
   React.useEffect(() => {
-    if (!dirty) setDraft(deck.settings);
-  }, [deck.settings, dirty]);
+    if (!userEdited.current) setDraft(deck.settings);
+  }, [deck.settings]);
 
   function patch(patchValue: Partial<TunnelDeckSettings>): void {
+    userEdited.current = true;
     setDraft((current) => ({ ...current, ...patchValue }));
+  }
+
+  function resetDraft(): void {
+    userEdited.current = false;
+    setDraft(deck.settings);
   }
 
   async function detect(): Promise<void> {
@@ -149,6 +159,7 @@ export default function TunnelDeckSettingsPage() {
     setSaveError(null);
     try {
       await tunnelDeckActions.saveSettings(draft);
+      userEdited.current = false;
       notify({ title: "设置已保存" });
     } catch (error) {
       setSaveError(errorText(error));
@@ -280,7 +291,7 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<Power aria-hidden="true" />}
           title="开机启动"
-          subtitle="登录 Windows 后自动运行 TunnelDeck。"
+          subtitle="登录 Windows 后自动运行（写入 HKCU Run，带 --tray 直接驻留托盘）。"
           suffix={
             <Switch
               checked={draft.launchAtLogin}
@@ -292,7 +303,7 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<Cloud aria-hidden="true" />}
           title="启动时启动全部隧道"
-          subtitle="只对标记了自动启动的托管隧道生效。"
+          subtitle="启动 1.5 秒后串行拉起标记了自动启动的托管隧道，失败只写日志。"
           suffix={
             <Switch
               checked={draft.startTunnelsOnLaunch}
@@ -306,7 +317,7 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<X aria-hidden="true" />}
           title="关闭窗口时最小化到托盘"
-          subtitle="由桌面外壳实现；浏览器预览中不会真正驻留托盘。"
+          subtitle="开启：关窗只隐藏到托盘；关闭：点窗口关闭按钮直接退出应用。"
           suffix={
             <Switch
               checked={draft.closeToTray}
@@ -318,7 +329,7 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<ShieldCheck aria-hidden="true" />}
           title="停止隧道前二次确认"
-          subtitle="避免误停正在承载流量的隧道。"
+          subtitle="列表、详情与批量停止都会先弹「停止隧道？」。"
           suffix={
             <Switch
               checked={draft.confirmBeforeStop}
@@ -333,12 +344,12 @@ export default function TunnelDeckSettingsPage() {
 
       <TileGroup
         label="连接"
-        description="cloudflared 断线后的退避策略；只在进程仍存活时重试。"
+        description="cloudflared 进程意外退出（非手动停止）后的自动重启策略。"
       >
         <Tile
           icon={<RefreshCw aria-hidden="true" />}
           title="自动重连"
-          subtitle="隧道意外断开时自动重启 cloudflared 进程。"
+          subtitle="进程意外退出时按间隔重启，最多连续 3 次；手动停止不触发。"
           suffix={
             <Switch
               checked={draft.autoReconnect}
@@ -378,7 +389,7 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<List aria-hidden="true" />}
           title="内存日志缓冲"
-          subtitle="日志页保留的最近行数；超出的旧行仍可在日志文件里找到。"
+          subtitle="日志页只渲染最近 N 行；超出时提示「已截断到 N 行」，更早的历史仍在日志文件里。"
           suffix={
             <Select
               value={String(draft.logBufferLines)}
@@ -418,7 +429,7 @@ export default function TunnelDeckSettingsPage() {
               type="button"
               variant="ghost"
               disabled={!dirty || saving}
-              onClick={() => setDraft(deck.settings)}
+              onClick={() => resetDraft()}
             >
               放弃修改
             </Button>

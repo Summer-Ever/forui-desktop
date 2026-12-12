@@ -42,6 +42,7 @@ import {
   saveLogTunnelId,
 } from "@/apps/tunneldeck/persistence";
 import { ImportConfigDialog } from "@/apps/tunneldeck/import-dialog";
+import { ConfirmStopDialog } from "@/apps/tunneldeck/confirm-stop-dialog";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
   RUN_STATE_LABEL,
@@ -127,6 +128,8 @@ export default function TunnelDeckTunnelsPage() {
     removeRemote: boolean;
   } | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  /** 待确认停止的隧道 id（confirm_before_stop=true 时才有值）。 */
+  const [stopConfirm, setStopConfirm] = React.useState<string[] | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
 
   const tunnels = deck.tunnels;
@@ -248,8 +251,12 @@ export default function TunnelDeckTunnelsPage() {
     window.location.hash = hashForRoute("/tunneldeck/new");
   }
 
-  async function bulkToggle(targetState: "start" | "stop"): Promise<void> {
-    const picked = tunnels.filter((tunnel) => selected.has(tunnel.id));
+  async function bulkToggle(
+    targetState: "start" | "stop",
+    ids?: readonly string[],
+  ): Promise<void> {
+    const wanted = ids ? new Set(ids) : selected;
+    const picked = tunnels.filter((tunnel) => wanted.has(tunnel.id));
     const eligible = picked.filter((tunnel) =>
       targetState === "start"
         ? tunnel.state === "stopped" || tunnel.state === "error"
@@ -277,6 +284,45 @@ export default function TunnelDeckTunnelsPage() {
         destructive: true,
       });
     }
+  }
+
+  /**
+   * 停止入口（单条 / 批量共用）：confirm_before_stop=true 时先弹「停止隧道？」。
+   * 只把真正处于运行态的隧道交给确认框，避免列出点了也没反应的条目。
+   */
+  function requestStop(ids: readonly string[]): void {
+    const wanted = new Set(ids);
+    const stoppable = tunnels
+      .filter((tunnel) => wanted.has(tunnel.id) && isActive(tunnel.state))
+      .map((tunnel) => tunnel.id);
+    if (stoppable.length === 0) {
+      notify({ title: "选中的隧道当前不需要这个操作" });
+      return;
+    }
+    if (!deck.settings.confirmBeforeStop) {
+      void bulkToggle("stop", stoppable);
+      return;
+    }
+    setStopConfirm(stoppable);
+  }
+
+  async function confirmStop(): Promise<void> {
+    const ids = stopConfirm ?? [];
+    setStopConfirm(null);
+    if (ids.length === 0) return;
+    if (ids.length === 1) {
+      const name =
+        tunnels.find((tunnel) => tunnel.id === ids[0])?.name ?? ids[0];
+      await run(tunnelDeckActions.stop(ids[0]), `已请求停止 ${name}`);
+      return;
+    }
+    await bulkToggle("stop", ids);
+  }
+
+  function stopConfirmNames(ids: readonly string[]): string[] {
+    return ids.map(
+      (id) => tunnels.find((tunnel) => tunnel.id === id)?.name ?? id,
+    );
   }
 
   function requestDelete(ids: string[]): void {
@@ -417,11 +463,14 @@ export default function TunnelDeckTunnelsPage() {
                     : "启动隧道"
               }
               onClick={() => {
+                // 停止走 requestStop（可能先弹确认框），启动仍然直接执行。
+                if (isActive(tunnel.state)) {
+                  requestStop([tunnel.id]);
+                  return;
+                }
                 void run(
                   tunnelDeckActions.toggle(tunnel.id),
-                  isActive(tunnel.state)
-                    ? `已请求停止 ${tunnel.name}`
-                    : `已请求启动 ${tunnel.name}`,
+                  `已请求启动 ${tunnel.name}`,
                 );
               }}
             >
@@ -729,7 +778,8 @@ export default function TunnelDeckTunnelsPage() {
             size="sm"
             variant="outline"
             className="h-7 px-2 text-xs"
-            onClick={() => void bulkToggle("stop")}
+            onClick={() => requestStop(Array.from(selected))}
+            data-bulk-stop
           >
             <Square aria-hidden="true" />
             停止
@@ -811,6 +861,13 @@ export default function TunnelDeckTunnelsPage() {
       <ImportConfigDialog
         open={importOpen}
         onClose={() => setImportOpen(false)}
+      />
+
+      <ConfirmStopDialog
+        open={stopConfirm !== null}
+        names={stopConfirm ? stopConfirmNames(stopConfirm) : []}
+        onCancel={() => setStopConfirm(null)}
+        onConfirm={() => void confirmStop()}
       />
     </div>
   );

@@ -1,6 +1,6 @@
 //! 状态、路径、JSON 落盘、校验与时间/ID 小工具。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -73,11 +73,27 @@ pub struct ManagedProcess {
     pub child: Child,
 }
 
+/// 单条隧道的自动重连记账（只活在内存里，不落盘）。
+///
+/// `attempts` 是连续重连次数：成功运行超过 30s 后归零；`due` 是下一次重试
+/// 的到期时刻（`None` 表示当前没有待办），`last_start` 用来计算连续运行时
+/// 长，避免刚起来的进程被立刻判定为「不稳定」。
+#[derive(Clone, Debug, Default)]
+pub struct ReconnectBook {
+    pub attempts: u32,
+    pub due: Option<Instant>,
+    pub last_start: Option<Instant>,
+}
+
 pub struct DeckState {
     pub paths: DeckPaths,
     pub tunnels: Vec<TunnelInfo>,
     pub settings: TunnelDeckSettings,
     pub processes: HashMap<String, ManagedProcess>,
+    /// 用户主动点击「停止」的隧道 id；遇到进程退出时据此区分「用户停止」与「意外退出」。
+    pub user_stopped: HashSet<String>,
+    /// 自动重连记账，键为隧道 id。
+    pub reconnects: HashMap<String, ReconnectBook>,
     pub loaded: bool,
     pub detect_cache: Option<(Instant, CloudflaredStatus)>,
 }
@@ -89,6 +105,8 @@ impl DeckState {
             tunnels: Vec::new(),
             settings: TunnelDeckSettings::default(),
             processes: HashMap::new(),
+            user_stopped: HashSet::new(),
+            reconnects: HashMap::new(),
             loaded: false,
             detect_cache: None,
         }
@@ -183,6 +201,17 @@ pub fn save_tunnels(state: &DeckState) -> Result<(), String> {
 
 pub fn save_settings(state: &DeckState) -> Result<(), String> {
     write_json_atomic(&state.paths.settings_file(), &state.settings)
+}
+
+/// 直接从磁盘读取 TunnelDeck 设置（不经过全局 `DECK` 锁）。
+///
+/// 窗口关闭分支运行在 Tauri 事件回调里，此时若某个命令正持有 `DECK` 锁就会
+/// 阻塞甚至死锁；关闭语义只依赖 `close_to_tray` 一个布尔值，因此这里独立读盘。
+pub fn read_settings_from_disk() -> Result<TunnelDeckSettings, String> {
+    let paths = DeckPaths::resolve();
+    let settings =
+        read_json_optional::<TunnelDeckSettings>(&paths.settings_file())?.unwrap_or_default();
+    Ok(clamp_settings(settings))
 }
 
 pub fn find_tunnel<'a>(tunnels: &'a [TunnelInfo], id: &str) -> Result<usize, String> {

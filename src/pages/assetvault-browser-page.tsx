@@ -10,8 +10,10 @@
 import * as React from "react";
 import {
   ArrowUpDown,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   FileQuestion,
   FileText,
@@ -81,6 +83,7 @@ import {
   useLibrary,
 } from "@/apps/assetvault/library-store";
 import { openPath, revealPath } from "@/apps/assetvault/tauri-bridge";
+import type { DuplicateGroup } from "@/apps/assetvault/tauri-bridge";
 import { PreviewLightbox } from "@/apps/assetvault/preview-lightbox";
 import { useHostDrop } from "@/apps/assetvault/use-host-drop";
 import { useAssetThumbnail } from "@/apps/assetvault/use-thumbnail";
@@ -88,6 +91,7 @@ import {
   ASSET_ROLE_LABEL,
   ASSET_TYPE_LABEL,
   DENSITY_LABEL,
+  GROUP_MODE_LABEL,
   PAGE_SIZE,
   SORT_FIELD_LABEL,
   VIEW_BATCH,
@@ -97,6 +101,7 @@ import {
   type AssetRole,
   type AssetType,
   type Density,
+  type GroupMode,
   type LibraryViewState,
   type Project,
   type SmartView,
@@ -154,6 +159,63 @@ const SORT_OPTIONS = (Object.keys(SORT_FIELD_LABEL) as SortField[]).map(
 const NONE_VALUE = "__none__";
 const KEEP_VALUE = "__keep__";
 
+/** Phase 2：分组视图里的一组资产。 */
+interface AssetGroup {
+  key: string;
+  title: string;
+  hint?: string;
+  items: Asset[];
+  bytes: number;
+}
+
+/**
+ * Phase 2：按项目 / 类型 / 文件夹分组。
+ * 文件夹组取文件所在目录的**最后两级**（`D:\Lib\Brand\a.png` → `Lib / Brand`）。
+ * 顺序沿用当前排序（`page.items` 已过滤 + 排序），组内也是同一顺序。
+ */
+function buildAssetGroups(
+  items: readonly Asset[],
+  mode: GroupMode,
+  projects: readonly Project[],
+): AssetGroup[] {
+  if (mode === "none") return [];
+  const projectNames = new Map(projects.map((item) => [item.id, item.name]));
+  const groups = new Map<string, AssetGroup>();
+  for (const asset of items) {
+    let key: string;
+    let title: string;
+    let hint: string | undefined;
+    if (mode === "project") {
+      const id = asset.projectId ?? "";
+      key = `project:${id}`;
+      title = id ? (projectNames.get(id) ?? "未知项目") : "未归类";
+    } else if (mode === "type") {
+      key = `type:${asset.type}`;
+      title = ASSET_TYPE_LABEL[asset.type];
+    } else {
+      const dir = asset.path.replace(/[\\/][^\\/]*$/, "");
+      const segments = dir.split(/[\\/]+/).filter(Boolean);
+      key = `dir:${dir.toLowerCase()}`;
+      title = segments.slice(-2).join(" / ") || "根目录";
+      hint = dir;
+    }
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(asset);
+      existing.bytes += asset.size;
+    } else {
+      groups.set(key, {
+        key,
+        title,
+        hint,
+        items: [asset],
+        bytes: asset.size,
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
 /* ------------------------------------------------------------------ */
 /* 页面                                                                */
 /* ------------------------------------------------------------------ */
@@ -175,6 +237,23 @@ export function AssetVaultBrowserPage() {
   const [ascending, setAscending] = React.useState(false);
   const [view, setView] = React.useState<ViewMode>("grid");
   const [density, setDensity] = React.useState<Density>("standard");
+  /** Phase 2：分组方式（不分组 / 按项目 / 按类型 / 按文件夹）。 */
+  const [groupBy, setGroupBy] = React.useState<GroupMode>("none");
+  const [collapsedGroups, setCollapsedGroups] = React.useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  /** Phase 2：重复项视图。 */
+  const [dedupeMode, setDedupeMode] = React.useState(false);
+  const [dupGroups, setDupGroups] = React.useState<DuplicateGroup[]>([]);
+  const [dupLoading, setDupLoading] = React.useState(false);
+  const [dupError, setDupError] = React.useState<string | null>(null);
+  const [dupExpanded, setDupExpanded] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [dupSelected, setDupSelected] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [dupBusy, setDupBusy] = React.useState(false);
   const [limit, setLimit] = React.useState(PAGE_SIZE);
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
@@ -276,6 +355,7 @@ export function AssetVaultBrowserPage() {
     if (typeof last.ascending === "boolean") setAscending(last.ascending);
     if (last.view) setView(last.view);
     if (last.density) setDensity(last.density);
+    if (last.groupBy) setGroupBy(last.groupBy);
   }, [library.settings.lastView, library.status]);
 
   // 变更后落盘（store 内部 250ms 防抖 + 原子写）。
@@ -291,6 +371,7 @@ export function AssetVaultBrowserPage() {
       ascending,
       view,
       density,
+      groupBy,
     };
     const current = library.settings.lastView;
     if (
@@ -303,7 +384,8 @@ export function AssetVaultBrowserPage() {
       current.sortField === next.sortField &&
       current.ascending === next.ascending &&
       current.view === next.view &&
-      current.density === next.density
+      current.density === next.density &&
+      current.groupBy === next.groupBy
     ) {
       return;
     }
@@ -311,6 +393,7 @@ export function AssetVaultBrowserPage() {
   }, [
     ascending,
     density,
+    groupBy,
     library.settings.lastView,
     library.status,
     projectId,
@@ -707,6 +790,127 @@ export function AssetVaultBrowserPage() {
     return items;
   }
 
+  /* ---------------- Phase 2：重复项（采样哈希） ---------------- */
+
+  const loadDuplicates = React.useCallback(async () => {
+    setDupLoading(true);
+    setDupError(null);
+    try {
+      const groups = await assetVaultStore.findDuplicateGroups();
+      setDupGroups(groups);
+      setDupExpanded(new Set(groups.map((group) => group.key)));
+      setDupSelected(new Set());
+    } catch (error) {
+      setDupGroups([]);
+      setDupSelected(new Set());
+      setDupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDupLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (dedupeMode) void loadDuplicates();
+  }, [dedupeMode, loadDuplicates]);
+
+  const dupAllIds = React.useMemo(
+    () => dupGroups.flatMap((group) => group.files.map((file) => file.assetId)),
+    [dupGroups],
+  );
+  const dupReclaimable = React.useMemo(
+    () => dupGroups.reduce((sum, group) => sum + group.reclaimable, 0),
+    [dupGroups],
+  );
+
+  function toggleDupGroup(key: string) {
+    setDupExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleDupSelected(id: string) {
+    setDupSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  /** 每组保留最新的一份，其余全部勾选。 */
+  function selectCleanableDuplicates() {
+    const next = new Set<string>();
+    for (const group of dupGroups) {
+      const sorted = [...group.files].sort(
+        (left, right) => right.modifiedAt - left.modifiedAt,
+      );
+      for (const file of sorted.slice(1)) next.add(file.assetId);
+    }
+    setDupSelected(next);
+  }
+
+  function keepNewestInGroup(group: DuplicateGroup) {
+    const newest = [...group.files].sort(
+      (left, right) => right.modifiedAt - left.modifiedAt,
+    )[0];
+    setDupSelected((previous) => {
+      const next = new Set(previous);
+      for (const file of group.files) {
+        if (newest && file.assetId === newest.assetId) next.delete(file.assetId);
+        else next.add(file.assetId);
+      }
+      return next;
+    });
+  }
+
+  async function handleDeleteDuplicates() {
+    const remove = [...dupSelected];
+    if (remove.length === 0) return;
+    const removeSet = new Set(remove);
+    const keep = dupAllIds.filter((id) => !removeSet.has(id));
+    const confirmed = window.confirm(
+      `从索引移除 ${remove.length} 项重复资产？磁盘文件会保留，只清理库里的重复登记。`,
+    );
+    if (!confirmed) return;
+    setDupBusy(true);
+    try {
+      const result = await assetVaultStore.deleteDuplicateAssets(keep, remove);
+      notify({
+        icon: <Trash2 className="size-3.5" />,
+        title: `已清理 ${result.removed} 项重复登记`,
+        description: `保留 ${result.kept} 项，磁盘文件未被删除。`,
+      });
+      await loadDuplicates();
+    } catch (error) {
+      notify({
+        destructive: true,
+        title: "清理重复项失败",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setDupBusy(false);
+    }
+  }
+
+  /* ---------------- Phase 2：分组视图 ---------------- */
+
+  const assetGroups = React.useMemo(
+    () => buildAssetGroups(page.items, groupBy, library.projects),
+    [page.items, groupBy, library.projects],
+  );
+
+  function toggleGroup(key: string) {
+    setCollapsedGroups((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
   /* ---------------- 派生展示 ---------------- */
 
   const scan = library.scan;
@@ -800,6 +1004,7 @@ export function AssetVaultBrowserPage() {
                   key={item.value}
                   type="button"
                   onClick={() => {
+                    setDedupeMode(false);
                     setSmartView(item.value);
                     setProjectId(null);
                     setLimit(PAGE_SIZE);
@@ -820,6 +1025,28 @@ export function AssetVaultBrowserPage() {
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => {
+                setDedupeMode((value) => !value);
+                setSmartView("all");
+                setProjectId(null);
+                setLimit(PAGE_SIZE);
+              }}
+              className={cn(
+                "mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                dedupeMode
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
+              )}
+            >
+              <Copy className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">重复项</span>
+              <span className="num shrink-0 text-xs text-muted-foreground">
+                {dupGroups.length > 0 ? `${dupGroups.length} 组` : "扫描"}
+              </span>
+            </button>
 
             <Separator className="my-2" />
 
@@ -873,6 +1100,7 @@ export function AssetVaultBrowserPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        setDedupeMode(false);
                         setProjectId(project.id);
                         setSmartView("all");
                         setLimit(PAGE_SIZE);
@@ -1048,6 +1276,19 @@ export function AssetVaultBrowserPage() {
               )}
             />
 
+            <SegmentedControl<GroupMode>
+              label="分组"
+              size="sm"
+              value={groupBy}
+              onValueChange={setGroupBy}
+              options={(
+                ["none", "project", "type", "folder"] as const
+              ).map((value) => ({
+                value,
+                label: GROUP_MODE_LABEL[value],
+              }))}
+            />
+
             {filtered ? (
               <Button
                 variant="ghost"
@@ -1076,7 +1317,23 @@ export function AssetVaultBrowserPage() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            {errored ? (
+            {dedupeMode ? (
+              <DuplicatePanel
+                groups={dupGroups}
+                loading={dupLoading}
+                error={dupError}
+                expanded={dupExpanded}
+                selected={dupSelected}
+                busy={dupBusy}
+                reclaimable={dupReclaimable}
+                onReload={() => void loadDuplicates()}
+                onToggleExpanded={toggleDupGroup}
+                onToggleSelected={toggleDupSelected}
+                onSelectCleanable={selectCleanableDuplicates}
+                onKeepNewest={keepNewestInGroup}
+                onDelete={handleDeleteDuplicates}
+              />
+            ) : errored ? (
               <Alert
                 variant="destructive"
                 title="加载失败"
@@ -1154,6 +1411,118 @@ export function AssetVaultBrowserPage() {
                     )
                   }
                 />
+              </div>
+            ) : groupBy !== "none" ? (
+              <div className="flex flex-col gap-3">
+                {assetGroups.map((group) => {
+                  const open = !collapsedGroups.has(group.key);
+                  const groupIds = group.items.map((asset) => asset.id);
+                  return (
+                    <section
+                      key={group.key}
+                      className="rounded-lg border border-border/70 bg-background/40"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.key)}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left"
+                        aria-expanded={open}
+                      >
+                        {open ? (
+                          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <span
+                          className="min-w-0 truncate text-sm font-medium"
+                          title={group.hint ?? group.title}
+                        >
+                          {group.title}
+                        </span>
+                        <Badge variant="secondary" className="num">
+                          {group.items.length}
+                        </Badge>
+                        <span className="num ml-auto shrink-0 text-xs text-muted-foreground">
+                          {formatBytes(group.bytes)}
+                        </span>
+                      </button>
+                      {open ? (
+                        <div className="px-3 pb-3">
+                          {view === "grid" ? (
+                            <div
+                              className="grid content-start gap-3"
+                              style={{
+                                gridTemplateColumns: `repeat(auto-fill, minmax(${GRID_MIN_WIDTH[density]}px, 1fr))`,
+                              }}
+                            >
+                              {group.items.map((asset) => (
+                                <AssetGridCard
+                                  key={asset.id}
+                                  asset={asset}
+                                  density={density}
+                                  root={library.settings.root}
+                                  selected={selectedSet.has(asset.id)}
+                                  active={activeId === asset.id}
+                                  projectName={projectNameOf(
+                                    library.projects,
+                                    asset.projectId,
+                                  )}
+                                  menuItems={contextMenuFor(asset)}
+                                  onActivate={(event) =>
+                                    activateAsset(asset, event)
+                                  }
+                                  onPreview={() => openPreview(asset)}
+                                  onToggleSelect={() => {
+                                    setAnchorRefCurrent(asset.id);
+                                    toggleSelected(asset.id);
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <AssetList
+                              assets={group.items}
+                              density={density}
+                              root={library.settings.root}
+                              selectedSet={selectedSet}
+                              activeId={activeId}
+                              projects={library.projects}
+                              sortField={sortField}
+                              ascending={ascending}
+                              onSort={(field) => {
+                                if (field !== sortField) {
+                                  setSortField(field);
+                                  setAscending(true);
+                                } else if (ascending) {
+                                  setAscending(false);
+                                } else {
+                                  setSortField("addedAt");
+                                  setAscending(false);
+                                }
+                              }}
+                              menuItemsFor={contextMenuFor}
+                              onActivate={activateAsset}
+                              onPreview={openPreview}
+                              onToggleSelect={(asset) => {
+                                anchorRef.current = asset.id;
+                                toggleSelected(asset.id);
+                              }}
+                              onSelectAll={(select) =>
+                                setSelectedIds((previous) => {
+                                  const ids = new Set(groupIds);
+                                  const kept = previous.filter(
+                                    (id) => !ids.has(id),
+                                  );
+                                  return select ? [...kept, ...groupIds] : kept;
+                                })
+                              }
+                            />
+                          )}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
               </div>
             ) : view === "grid" ? (
               <div
@@ -2230,6 +2599,193 @@ function BatchInspector({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 2：重复项面板                                                  */
+/* ------------------------------------------------------------------ */
+
+interface DuplicatePanelProps {
+  groups: readonly DuplicateGroup[];
+  loading: boolean;
+  error: string | null;
+  expanded: ReadonlySet<string>;
+  selected: ReadonlySet<string>;
+  busy: boolean;
+  reclaimable: number;
+  onReload: () => void;
+  onToggleExpanded: (key: string) => void;
+  onToggleSelected: (id: string) => void;
+  onSelectCleanable: () => void;
+  onKeepNewest: (group: DuplicateGroup) => void;
+  onDelete: () => void;
+}
+
+function DuplicatePanel({
+  groups,
+  loading,
+  error,
+  expanded,
+  selected,
+  busy,
+  reclaimable,
+  onReload,
+  onToggleExpanded,
+  onToggleSelected,
+  onSelectCleanable,
+  onKeepNewest,
+  onDelete,
+}: DuplicatePanelProps) {
+  const total = groups.reduce((sum, group) => sum + group.files.length, 0);
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-background/40 px-3 py-2">
+        <Copy className="size-4 text-muted-foreground" />
+        <span className="text-sm font-medium">重复项</span>
+        <span className="num text-xs text-muted-foreground">
+          {groups.length} 组 / {total} 个文件 · 可回收 {formatBytes(reclaimable)}
+        </span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
+            className="h-8 gap-1.5 px-2 text-xs"
+            onClick={onReload}
+            disabled={loading || busy}
+          >
+            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            重新扫描
+          </Button>
+          <Button
+            variant="outline"
+            className="h-8 gap-1.5 px-2 text-xs"
+            onClick={onSelectCleanable}
+            disabled={loading || groups.length === 0}
+          >
+            <CheckCheck className="size-3.5" />
+            全选可清理
+          </Button>
+          <Button
+            variant="destructive"
+            className="h-8 gap-1.5 px-2 text-xs"
+            onClick={onDelete}
+            disabled={busy || selected.size === 0}
+          >
+            <Trash2 className="size-3.5" />
+            清理选中（{selected.size}）
+          </Button>
+        </div>
+      </div>
+
+      {error ? (
+        <Alert variant="destructive" title="扫描重复项失败" description={error} />
+      ) : null}
+
+      {loading ? (
+        <div className="flex flex-col gap-2">
+          {Array.from({ length: 3 }).map((_, index) => (
+            <Skeleton key={index} className="h-16 w-full rounded-lg" />
+          ))}
+        </div>
+      ) : groups.length === 0 ? (
+        <div className="py-10">
+          <Empty
+            icon={<Copy className="size-5" />}
+            title="没有发现重复项"
+            description="按文件大小分组后，再比对头/中/尾各 64KB（FNV-1a 128bit）；同尺寸且三段采样相同的文件会被判为重复，请清理前先展开核对路径。"
+          />
+        </div>
+      ) : (
+        groups.map((group) => {
+          const open = expanded.has(group.key);
+          const newest = [...group.files].sort(
+            (left, right) => right.modifiedAt - left.modifiedAt,
+          )[0];
+          return (
+            <section
+              key={group.key}
+              className="rounded-lg border border-border/70 bg-background/40"
+            >
+              <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  onClick={() => onToggleExpanded(group.key)}
+                  aria-expanded={open}
+                >
+                  {open ? (
+                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="num truncate text-sm font-medium">
+                    {formatBytes(group.size)} × {group.files.length}
+                  </span>
+                  <Badge variant="secondary" className="num">
+                    可回收 {formatBytes(group.reclaimable)}
+                  </Badge>
+                </button>
+                <Button
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => onKeepNewest(group)}
+                >
+                  保留最新
+                </Button>
+              </div>
+              {open ? (
+                <div className="flex flex-col gap-1 border-t border-border/60 px-2 py-2">
+                  {group.files.map((file) => {
+                    const checked = selected.has(file.assetId);
+                    const isNewest = newest?.assetId === file.assetId;
+                    const name = file.path.split(/[\\/]/).pop() ?? file.path;
+                    const dir = file.path.slice(0, file.path.length - name.length);
+                    return (
+                      <label
+                        key={file.assetId}
+                        className={cn(
+                          "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-secondary/50",
+                          checked && "bg-secondary/60",
+                        )}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() => onToggleSelected(file.assetId)}
+                          aria-label={`选择 ${name}`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-foreground">
+                            {name}
+                          </span>
+                          <span
+                            className="block truncate text-2xs text-muted-foreground"
+                            title={file.path}
+                          >
+                            {shortenPath(dir) || dir}
+                          </span>
+                        </span>
+                        {isNewest ? (
+                          <Badge variant="outline" className="shrink-0 text-2xs">
+                            最新
+                          </Badge>
+                        ) : null}
+                        <span className="num shrink-0 text-muted-foreground">
+                          {formatDateTime(file.modifiedAt)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </section>
+          );
+        })
+      )}
+
+      <p className="text-xs text-muted-foreground">
+        勾选项只从索引移除，磁盘文件保留；「全选可清理」每组保留修改时间最新的一份。
+      </p>
     </div>
   );
 }
