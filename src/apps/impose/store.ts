@@ -47,21 +47,74 @@ export interface ImposeState {
   message: string | null;
 }
 
+/** 参数持久化：装订/纸张/拼版参数跨重启保留（文件队列不保留，路径可能失效）。 */
+const IMPOSE_PARAMS_KEY = "forui.impose.params.v1";
+
+type PersistedParams = Pick<
+  ImposeState,
+  | "presetId"
+  | "mode"
+  | "direction"
+  | "duplexFlip"
+  | "blankPolicy"
+  | "duplex"
+  | "sectionSheets"
+  | "paper"
+  | "orientation"
+  | "layout"
+  | "settings"
+>;
+
+function readPersistedParams(): Partial<PersistedParams> {
+  try {
+    const raw = window.localStorage.getItem(IMPOSE_PARAMS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as Partial<PersistedParams>;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedParams(current: ImposeState): void {
+  try {
+    const snapshot: PersistedParams = {
+      presetId: current.presetId,
+      mode: current.mode,
+      direction: current.direction,
+      duplexFlip: current.duplexFlip,
+      blankPolicy: current.blankPolicy,
+      duplex: current.duplex,
+      sectionSheets: current.sectionSheets,
+      paper: current.paper,
+      orientation: current.orientation,
+      layout: current.layout,
+      settings: current.settings,
+    };
+    window.localStorage.setItem(IMPOSE_PARAMS_KEY, JSON.stringify(snapshot));
+  } catch {
+    // 隐私模式或配额满：静默放弃持久化，不影响拼版主流程。
+  }
+}
+
 function initialState(): ImposeState {
   const preset = PRESETS[0];
+  const persisted = readPersistedParams();
+  const savedPreset = persisted.presetId ? findPreset(persisted.presetId) : null;
   return {
     files: [],
-    presetId: preset.id,
-    mode: preset.mode,
-    direction: preset.direction,
-    duplexFlip: preset.duplexFlip,
-    blankPolicy: preset.blankPolicy,
-    duplex: preset.duplex,
-    sectionSheets: 0,
-    paper: preset.paper,
-    orientation: preset.orientation,
-    layout: layoutForPreset(preset, DEFAULT_SETTINGS),
-    settings: DEFAULT_SETTINGS,
+    presetId: savedPreset?.id ?? preset.id,
+    mode: persisted.mode ?? preset.mode,
+    direction: persisted.direction ?? preset.direction,
+    duplexFlip: persisted.duplexFlip ?? preset.duplexFlip,
+    blankPolicy: persisted.blankPolicy ?? preset.blankPolicy,
+    duplex: persisted.duplex ?? preset.duplex,
+    sectionSheets: persisted.sectionSheets ?? 0,
+    paper: persisted.paper ?? preset.paper,
+    orientation: persisted.orientation ?? preset.orientation,
+    layout: persisted.layout ?? layoutForPreset(preset, DEFAULT_SETTINGS),
+    settings: persisted.settings ?? DEFAULT_SETTINGS,
     parsing: [],
     message: null,
   };
@@ -88,6 +141,7 @@ export function getImposeState(): ImposeState {
 export function setImposeState(patch: Partial<ImposeState> | ((current: ImposeState) => Partial<ImposeState>)): void {
   const next = typeof patch === "function" ? patch(state) : patch;
   state = { ...state, ...next };
+  writePersistedParams(state);
   emit();
 }
 
@@ -261,6 +315,11 @@ export function clearFiles(): void {
 }
 
 export function resetAll(): void {
+  try {
+    window.localStorage.removeItem(IMPOSE_PARAMS_KEY);
+  } catch {
+    // 忽略：内存状态重置仍然生效。
+  }
   state = initialState();
   emit();
 }
