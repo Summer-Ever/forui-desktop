@@ -1022,12 +1022,31 @@ export class AssetVaultStore {
    */
   async renameAssetsWithFiles(
     ids: readonly string[],
-    options: { prefix: string; start: number; pad: number },
+    options: {
+      prefix: string;
+      start: number;
+      pad: number;
+      /** original = 按原始文件名排序；list = 按当前列表/选择顺序。 */
+      order?: "original" | "list";
+    },
   ): Promise<{ renamed: number; failures: string[] }> {
-    const targets = this.snapshot.assets
-      .filter((asset) => ids.includes(asset.id) && !asset.isDeleted)
-      .slice()
-      .sort((a, b) => a.originalName.localeCompare(b.originalName, "zh-Hans-CN"));
+    const orderIndex = new Map(ids.map((id, index) => [id, index]));
+    const selected = this.snapshot.assets.filter(
+      (asset) => ids.includes(asset.id) && !asset.isDeleted,
+    );
+    const targets =
+      options.order === "list"
+        ? selected
+            .slice()
+            .sort(
+              (a, b) =>
+                (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0),
+            )
+        : selected
+            .slice()
+            .sort((a, b) =>
+              a.originalName.localeCompare(b.originalName, "zh-Hans-CN"),
+            );
     const prefix = options.prefix;
     const pad = Math.min(Math.max(Math.trunc(options.pad), 1), 6);
     let seq = Math.max(Math.trunc(options.start), 0);

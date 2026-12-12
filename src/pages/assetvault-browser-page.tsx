@@ -2628,10 +2628,27 @@ function BatchInspector({
   const [renamePrefix, setRenamePrefix] = React.useState("IMG_");
   const [renameStart, setRenameStart] = React.useState("1");
   const [renamePad, setRenamePad] = React.useState("3");
+  const [renameOrder, setRenameOrder] = React.useState<"original" | "list">(
+    "original",
+  );
   const [renaming, setRenaming] = React.useState(false);
 
   const ids = assets.map((asset) => asset.id);
   const projectOptions = projects.filter((item) => !item.isDeleted);
+
+  /** 重命名预览：与应用时同一套排序与编号规则，避免用户对着 4 个文件瞎猜。 */
+  const renamePreview = React.useMemo(() => {
+    const start = Math.max(Number.parseInt(renameStart || "1", 10) || 1, 0);
+    const pad = Math.min(Math.max(Number.parseInt(renamePad, 10) || 3, 1), 6);
+    const ordered =
+      renameOrder === "list" ? assets.slice() : assets.slice().sort((a, b) =>
+        a.originalName.localeCompare(b.originalName, "zh-Hans-CN"),
+      );
+    return ordered.map((asset, index) => {
+      const ext = /(\.[^./\\]+)$/.exec(asset.path)?.[1] ?? "";
+      return `${asset.originalName} → ${renamePrefix}${String(start + index).padStart(pad, "0")}${ext}`;
+    });
+  }, [assets, renameOrder, renamePad, renamePrefix, renameStart]);
 
   /** Phase 3：批量路径复制（换行分隔，Toast 确认；失败如实报错）。 */
   async function copyPaths() {
@@ -2661,6 +2678,7 @@ function BatchInspector({
         prefix: renamePrefix,
         start,
         pad,
+        order: renameOrder,
       });
       notify({
         title: `已重命名 ${result.renamed} 个文件${
@@ -2780,6 +2798,26 @@ function BatchInspector({
             </SelectContent>
           </Select>
         </div>
+        <div className="mt-2 flex items-center gap-2">
+          <Select
+            value={renameOrder}
+            onValueChange={(value) =>
+              setRenameOrder(value === "list" ? "list" : "original")
+            }
+          >
+            <SelectTrigger className="h-8 flex-1 text-xs" aria-label="排序方式">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="original" className="text-xs">
+                按原始文件名排序
+              </SelectItem>
+              <SelectItem value="list" className="text-xs">
+                按当前列表顺序排序
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <Button
           variant="outline"
           className="mt-2 h-8 w-full text-xs"
@@ -2788,6 +2826,17 @@ function BatchInspector({
         >
           {renaming ? "重命名中…" : `按此规则重命名 ${assets.length} 个文件`}
         </Button>
+        <div className="mt-2 space-y-0.5 text-2xs text-muted-foreground">
+          <p>预览（前 4 条）：</p>
+          {renamePreview.slice(0, 4).map((line) => (
+            <p key={line} className="truncate">
+              {line}
+            </p>
+          ))}
+          {renamePreview.length > 4 ? (
+            <p>… 共 {renamePreview.length} 条</p>
+          ) : null}
+        </div>
         <p className="mt-1 text-2xs text-muted-foreground">
           磁盘文件名与索引一起改；同名文件已存在时该条失败，不覆盖。
         </p>
