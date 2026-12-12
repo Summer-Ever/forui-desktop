@@ -368,8 +368,11 @@ fn build_candidate(state: &DeckState, path: &Path, kind: LegacyConfigKind) -> Im
         size,
         modified_ms,
         tunnel: parsed.tunnel.clone(),
+        name: Some(suggest_name(path, parsed.tunnel.as_deref())),
+        uuid: parsed.tunnel.clone(),
         credentials_file: parsed.credentials_file.clone(),
         credentials_exists,
+        route_count: parsed.routes.len(),
         routes: parsed.routes.clone(),
         catch_all: parsed.catch_all.clone(),
         warnings: parsed.warnings.clone(),
@@ -408,6 +411,17 @@ fn parse_config(raw: &str) -> ParsedConfig {
     let mut current: Option<PendingIngress> = None;
     let mut tab_warned = false;
     let mut saw_ingress = false;
+
+    // 空文件/纯注释文件在旧逻辑里会得到一个「空候选」：没有规则也没有错误，
+    // 预览卡片看起来像坏了。这里直接给 parse_error，让界面显示可读的原因。
+    let has_content = raw
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .any(|line| !strip_comment(line).trim().is_empty());
+    if !has_content {
+        parsed.error = Some("文件为空或只有注释，没有可解析的 YAML 内容".to_string());
+        return parsed;
+    }
 
     for (index, raw_line) in raw.split('\n').enumerate() {
         let line_no = index + 1;
@@ -513,6 +527,12 @@ fn parse_config(raw: &str) -> ParsedConfig {
         parsed
             .warnings
             .push("缺少兜底规则，导入时会自动补 http_status:404".to_string());
+    }
+    // 既没有 tunnel 也没有 ingress：多半不是 cloudflared 配置（JSON、普通文本等）。
+    // 给出 parse_error，避免预览卡片只剩一行空白。
+    if parsed.tunnel.is_none() && !saw_ingress && parsed.routes.is_empty() {
+        parsed.error =
+            Some("未识别到 tunnel / ingress 结构，文件可能不是 cloudflared 配置".to_string());
     }
     parsed
 }
@@ -980,6 +1000,22 @@ ingress:
             suggest_name(Path::new("config-old.yml"), Some("6f1c2a9e-3b47")),
             "config-old-6f1c2a9e"
         );
+    }
+
+    #[test]
+    fn rejects_empty_and_non_cloudflared_files() {
+        let empty = parse_config("");
+        assert!(empty.error.is_some());
+        let comments = parse_config("# 只有注释\n\n   \n");
+        assert!(comments
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("只有注释"));
+        let foreign = parse_config("hello world\nsecond line\n");
+        assert!(foreign.error.is_some());
+        // 只有 tunnel、没有 ingress 仍算合法（导入后只有兜底规则）。
+        assert!(parse_config("tunnel: abc\n").error.is_none());
     }
 
     #[test]

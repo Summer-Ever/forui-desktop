@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
   Layers,
   Play,
   RefreshCw,
@@ -38,7 +39,6 @@ import {
   copyText,
   formatDateTime,
   formatUptime,
-  renderTunnelYaml,
   routeEndpoint,
 } from "@/apps/tunneldeck/format";
 import {
@@ -49,10 +49,16 @@ import {
 } from "@/apps/tunneldeck/persistence";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import { ConfirmStopDialog } from "@/apps/tunneldeck/confirm-stop-dialog";
+import {
+  chooseExportTarget,
+  downloadText,
+  yamlFileName,
+} from "@/apps/tunneldeck/config-export";
 import { RouteProbe } from "@/apps/tunneldeck/route-probe";
 import {
   CLOUDFLARED_SOURCE_LABEL,
   RUN_STATE_LABEL,
+  type ConfigYaml,
   type TunnelRoute,
   type TunnelRunState,
 } from "@/apps/tunneldeck/types";
@@ -119,6 +125,12 @@ export default function TunnelDeckDetailPage() {
   const [editingCatchAll, setEditingCatchAll] = React.useState(false);
   const [catchAllDraft, setCatchAllDraft] = React.useState("");
   const [savingCatchAll, setSavingCatchAll] = React.useState(false);
+  /** configPath 的 YAML 原文（复制/导出都用它，而不是前端渲染的近似值）。 */
+  const [configYaml, setConfigYaml] = React.useState<ConfigYaml | null>(null);
+  const [configError, setConfigError] = React.useState<string | null>(null);
+  const [loadingConfig, setLoadingConfig] = React.useState(false);
+  const [copyingYaml, setCopyingYaml] = React.useState(false);
+  const [exportingYaml, setExportingYaml] = React.useState(false);
 
   const tunnel = deck.tunnels.find((item) => item.id === tunnelId) ?? null;
   const busy = tunnel ? deck.busyIds.includes(tunnel.id) : false;
@@ -130,6 +142,13 @@ export default function TunnelDeckDetailPage() {
     setEditingCatchAll(false);
     setCatchAllDraft(tunnel?.catchAll ?? "");
   }, [tunnel?.id, tunnel?.catchAll]);
+
+  // 配置原文按 configPath 变化重新读取：换隧道或 YAML 被外部改写后刷新预览。
+  const configKey = tunnel ? `${tunnel.id}:${tunnel.configPath}` : "";
+  React.useEffect(() => {
+    if (!configKey) return;
+    void reloadConfigYaml();
+  }, [configKey]);
 
   async function saveCatchAll(): Promise<void> {
     if (!tunnel || catchAllError) return;
@@ -165,6 +184,95 @@ export default function TunnelDeckDetailPage() {
         description: errorText(error),
         destructive: true,
       });
+    }
+  }
+
+  /** 重新读取 configPath 原文；失败时把错误留在预览卡里而不是清空面板。 */
+  async function reloadConfigYaml(): Promise<void> {
+    if (!tunnel) return;
+    setLoadingConfig(true);
+    try {
+      const next = await tunnelDeckActions.readConfigYaml(tunnel.id);
+      setConfigYaml(next);
+      setConfigError(null);
+    } catch (error) {
+      setConfigYaml(null);
+      setConfigError(errorText(error));
+    } finally {
+      setLoadingConfig(false);
+    }
+  }
+
+  /** 复制/导出前的统一读取入口：汇报错误并返回 null。 */
+  async function readConfig(action: string): Promise<ConfigYaml | null> {
+    if (!tunnel) return null;
+    try {
+      const next = await tunnelDeckActions.readConfigYaml(tunnel.id);
+      setConfigYaml(next);
+      setConfigError(null);
+      return next;
+    } catch (error) {
+      const message = errorText(error);
+      setConfigError(message);
+      notify({ title: `${action}失败`, description: message, destructive: true });
+      return null;
+    }
+  }
+
+  async function copyYaml(): Promise<void> {
+    if (!tunnel) return;
+    setCopyingYaml(true);
+    try {
+      const config = await readConfig("读取配置");
+      if (!config) return;
+      await copyText(config.content);
+      notify({ title: `已复制 YAML（${config.lines} 行）` });
+    } catch (error) {
+      notify({
+        title: "复制 YAML 失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setCopyingYaml(false);
+    }
+  }
+
+  async function exportYaml(): Promise<void> {
+    if (!tunnel) return;
+    setExportingYaml(true);
+    try {
+      const config = await readConfig("读取配置");
+      if (!config) return;
+      const target = await chooseExportTarget();
+      if (target.kind === "cancelled") {
+        notify({ title: "已取消导出" });
+        return;
+      }
+      // 浏览器预览没有原生目录选择器：退化成下载，避免写出「假路径」。
+      if (target.kind === "download") {
+        downloadText(yamlFileName(tunnel.name), config.content);
+        notify({ title: `已下载 YAML（${config.lines} 行）` });
+        return;
+      }
+      const result = await tunnelDeckActions.exportConfig(
+        tunnel.id,
+        target.dir,
+        config.content,
+      );
+      setConfigYaml(result);
+      notify({
+        title: `已导出 YAML（${result.lines} 行）`,
+        description: result.exportedPath ?? undefined,
+      });
+    } catch (error) {
+      notify({
+        title: "导出 YAML 失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setExportingYaml(false);
     }
   }
 
@@ -381,6 +489,34 @@ export default function TunnelDeckDetailPage() {
             >
               <ScrollText aria-hidden="true" />
               日志
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={copyingYaml}
+              title={`复制 ${tunnel.configPath} 的原文`}
+              onClick={() => void copyYaml()}
+            >
+              {copyingYaml ? (
+                <RefreshCw aria-hidden="true" className="animate-spin" />
+              ) : (
+                <Copy aria-hidden="true" />
+              )}
+              复制 YAML
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={exportingYaml}
+              title="把 configPath 的 YAML 原文导出到指定目录"
+              onClick={() => void exportYaml()}
+            >
+              {exportingYaml ? (
+                <RefreshCw aria-hidden="true" className="animate-spin" />
+              ) : (
+                <Download aria-hidden="true" />
+              )}
+              导出 YAML…
             </Button>
             <Button
               type="button"
@@ -781,26 +917,65 @@ export default function TunnelDeckDetailPage() {
           <CardHeader className="flex-row items-start justify-between gap-3 p-4 pb-2">
             <div className="flex flex-col gap-1">
               <CardTitle className="text-sm">配置预览</CardTitle>
-              <CardDescription className="text-xs">
-                cloudflared 实际读取的 YAML（只读预览）。
+              <CardDescription className="break-all text-xs">
+                cloudflared 实际读取的 YAML 原文：{tunnel.configPath}
               </CardDescription>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                void copy("配置 YAML", renderTunnelYaml(tunnel))
-              }
-            >
-              <Copy aria-hidden="true" />
-              复制
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={loadingConfig}
+                aria-label="重新读取配置文件"
+                title="重新读取 configPath"
+                onClick={() => void reloadConfigYaml()}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={loadingConfig ? "animate-spin" : undefined}
+                />
+                刷新
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={copyingYaml}
+                onClick={() => void copyYaml()}
+              >
+                <Copy aria-hidden="true" />
+                复制 YAML
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="p-4 pt-2">
-            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 font-mono text-2xs leading-relaxed text-foreground">
-              {renderTunnelYaml(tunnel)}
-            </pre>
+            {configError ? (
+              <Alert
+                variant="destructive"
+                title="配置文件缺失"
+                description={configError}
+              />
+            ) : loadingConfig && !configYaml ? (
+              <p className="text-xs text-muted-foreground">读取配置文件…</p>
+            ) : (
+              <>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 font-mono text-2xs leading-relaxed text-foreground">
+                  {configYaml?.content ?? ""}
+                </pre>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+                  <span className="num">{configYaml?.lines ?? 0} 行</span>
+                  <span className="break-all font-mono">
+                    {configYaml?.path ?? tunnel.configPath}
+                  </span>
+                  {configYaml?.exportedPath ? (
+                    <span className="break-all font-mono">
+                      最近导出 {configYaml.exportedPath}
+                    </span>
+                  ) : null}
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>

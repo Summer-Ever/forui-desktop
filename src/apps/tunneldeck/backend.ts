@@ -14,6 +14,7 @@ import { createMockBackend } from "./mock-backend";
 import { createTauriBackend } from "./tauri-backend";
 import type {
   CloudflaredStatus,
+  ConfigYaml,
   ImportCandidate,
   ImportMode,
   ImportReport,
@@ -57,6 +58,14 @@ export interface TunnelDeckBackend {
   checkEndpoint(host: string, port: number, timeoutMs: number): Promise<TcpProbe>;
   /** 把界面上筛选后的日志落盘到 `%APPDATA%\TunnelDeck\logs\exports\`。 */
   exportLogs(id: string, content: string): Promise<LogExportResult>;
+  /** 读取隧道 configPath 的磁盘原文（引用模式＝原文件，托管模式＝托管 yml）。 */
+  readConfigYaml(id: string): Promise<ConfigYaml>;
+  /** 导出 YAML 到 `destDir\<隧道名>-<yyyymmdd>.yml`，返回真实落盘路径。 */
+  exportConfig(
+    id: string,
+    destDir: string,
+    content: string,
+  ): Promise<ConfigYaml>;
 }
 
 /** Tauri 在命令未注册时抛出的错误（"Command td_xxx not found"）。 */
@@ -123,6 +132,9 @@ function withMockFallback(
       run((backend) => backend.checkEndpoint(host, port, timeoutMs)),
     exportLogs: (id, content) =>
       run((backend) => backend.exportLogs(id, content)),
+    readConfigYaml: (id) => run((backend) => backend.readConfigYaml(id)),
+    exportConfig: (id, destDir, content) =>
+      run((backend) => backend.exportConfig(id, destDir, content)),
   };
 }
 

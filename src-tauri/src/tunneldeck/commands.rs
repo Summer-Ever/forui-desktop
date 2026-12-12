@@ -1,4 +1,4 @@
-//! TunnelDeck 的 13 个 Tauri 命令。
+//! TunnelDeck 的 Tauri 命令（Phase 4 起 19 个）。
 //!
 //! 契约见 `src/apps/tunneldeck/tauri-backend.ts`。`td_snapshot` 被前端每 2s 轮询，
 //! 因此这里只读两个 JSON + 日志尾部，探测结果在 `detect::DETECT_TTL` 内复用。
@@ -14,9 +14,9 @@ use super::logs;
 use super::process;
 use super::store::{self, ensure_loaded, DeckState};
 use super::types::{
-    CloudflaredStatus, DeleteTunnelOptions, ImportCandidate, ImportOptions, ImportReport,
-    ImportSelection, LogExportResult, RuntimeLogLine, TcpProbe, TunnelDeckSettings, TunnelDraft,
-    TunnelInfo, TunnelRunState, TunnelSnapshot,
+    CloudflaredStatus, ConfigYaml, DeleteTunnelOptions, ImportCandidate, ImportOptions,
+    ImportReport, ImportSelection, LogExportResult, RuntimeLogLine, TcpProbe, TunnelDeckSettings,
+    TunnelDraft, TunnelInfo, TunnelRunState, TunnelSnapshot,
 };
 
 const READONLY_ERR: &str = "默认配置为只读，请在 cloudflared 目录中维护";
@@ -393,6 +393,107 @@ fn export_stamp() -> String {
         .filter(char::is_ascii_digit)
         .collect();
     digits.get(..14).map(str::to_string).unwrap_or(digits)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4：配置原文读取 + YAML 导出
+// ---------------------------------------------------------------------------
+
+/// 读取隧道 `configPath` 指向文件的原文，供「复制 YAML」使用。
+///
+/// 内容必须是磁盘原文（引用模式＝原文件、托管模式＝托管 yml），不做前端重渲染；
+/// 文件缺失时返回 `配置文件缺失：<path>`，界面原样提示。
+#[tauri::command]
+pub async fn td_read_config_yaml(id: String) -> Result<ConfigYaml, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        let path = state.tunnels[index].config_path.clone();
+        read_config_yaml(&path)
+    })
+    .await
+}
+
+/// 把配置原文导出成 `<destDir>/<隧道名>-<yyyymmdd>.yml`，返回真实落盘路径。
+///
+/// `content` 是前端刚读到的原文（保存用户看到的内容）；为空时回退到磁盘原文。
+#[tauri::command]
+pub async fn td_export_config(
+    id: String,
+    dest_dir: String,
+    content: String,
+) -> Result<ConfigYaml, String> {
+    run_blocking(move || {
+        let mut state = store::deck()?;
+        ensure_loaded(&mut state)?;
+        let index = store::find_tunnel(&state.tunnels, &id)?;
+        let name = state.tunnels[index].name.clone();
+        let config_path = state.tunnels[index].config_path.clone();
+        // 先读一次源文件：文件缺失时直接报「配置文件缺失：<path>」，不写空文件。
+        let source = read_config_yaml(&config_path)?;
+        let body = if content.trim().is_empty() {
+            source.content.clone()
+        } else {
+            content
+        };
+        let dir = PathBuf::from(dest_dir.trim());
+        if dir.as_os_str().is_empty() {
+            return Err("没有选择导出目录".to_string());
+        }
+        write_config_export(&dir, &name, &body, source)
+    })
+    .await
+}
+
+fn read_config_yaml(path: &str) -> Result<ConfigYaml, String> {
+    let file = Path::new(path);
+    if !file.is_file() {
+        return Err(format!("配置文件缺失：{}", file.display()));
+    }
+    let content = fs::read_to_string(file)
+        .map_err(|err| format!("读取配置文件失败 {}: {err}", file.display()))?;
+    Ok(ConfigYaml {
+        path: file.to_string_lossy().into_owned(),
+        lines: content.lines().count(),
+        content,
+        exported_path: None,
+    })
+}
+
+/// `sanitize_file_name(隧道名)-yyyymmdd.yml`；同名不覆盖，追加 `-1`、`-2`。
+fn write_config_export(
+    dir: &Path,
+    tunnel_name: &str,
+    content: &str,
+    source: ConfigYaml,
+) -> Result<ConfigYaml, String> {
+    fs::create_dir_all(dir).map_err(|err| format!("创建导出目录失败 {}: {err}", dir.display()))?;
+    let stem = format!("{}-{}", store::sanitize_file_name(tunnel_name), date_stamp());
+    let mut path = dir.join(format!("{stem}.yml"));
+    let mut attempt = 1u32;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{attempt}.yml"));
+        attempt += 1;
+        if attempt > 999 {
+            return Err(format!("导出文件名冲突过多: {stem}"));
+        }
+    }
+    fs::write(&path, content)
+        .map_err(|err| format!("写入 YAML 文件失败 {}: {err}", path.display()))?;
+    Ok(ConfigYaml {
+        exported_path: Some(path.to_string_lossy().into_owned()),
+        ..source
+    })
+}
+
+/// `iso_now()` 前 8 位数字 → `yyyymmdd`（导出文件名按天命名）。
+fn date_stamp() -> String {
+    let digits: String = store::iso_now()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.get(..8).map(str::to_string).unwrap_or(digits)
 }
 
 // ---------------------------------------------------------------------------

@@ -45,7 +45,12 @@ import {
   matchesIgnoreRule,
   useLibrary,
 } from "@/apps/assetvault/library-store";
-import { bridgeAvailable, pickDirectory, pickFiles } from "@/apps/assetvault/tauri-bridge";
+import {
+  bridgeAvailable,
+  pickDirectory,
+  pickFiles,
+  scanDirectory,
+} from "@/apps/assetvault/tauri-bridge";
 import { formatBytes } from "@/apps/assetvault/format";
 import { useHostDrop } from "@/apps/assetvault/use-host-drop";
 import {
@@ -130,23 +135,72 @@ export function AssetVaultImportPage() {
   useHostDrop({
     onPaths: (paths) => {
       if (paths.length === 0) return;
-      addPaths(paths);
-      notify({ title: `已加入 ${paths.length} 个路径` });
+      // 目录会在 addPaths 里递归展开，计数由它自己提示。
+      void addPaths(paths);
     },
     onActiveChange: setDropActive,
   });
 
-  function addPaths(paths: readonly string[]) {
+  /**
+   * spec D：目录（拖入 / 选择目录 / 粘贴路径）在清单阶段就递归展开，用户点「导入」
+   * 之前能看到真实文件数。后端 `assetvault_import_paths` 对目录本身也会递归
+   * （ingest.rs → walk_files），这里展开只是让清单与统计对齐，不改变落库结果；
+   * 展开失败（不是目录 / 不可读）时按文件处理，由导入阶段回报 failed。
+   */
+  async function addPaths(paths: readonly string[]) {
     const cleaned = paths
       .map((path) => path.trim())
       .filter((path) => path.length > 0);
     if (cleaned.length === 0) return;
+
+    const expanded: string[] = [];
+    const dirNotes: string[] = [];
+    for (const path of cleaned) {
+      if (bridgeAvailable()) {
+        try {
+          const result = await scanDirectory({
+            root: path,
+            recursive: true,
+            ignore: rules,
+          });
+          if (result.data.length > 0) {
+            for (const entry of result.data) {
+              if (!entry.isDirectory) expanded.push(entry.path);
+            }
+            dirNotes.push(
+              `${baseName(path)}\\ · ${result.data.filter((entry) => !entry.isDirectory).length} 个文件`,
+            );
+            continue;
+          }
+          // 目录存在但没有可登记的文件（空目录或全部命中忽略规则）。
+          dirNotes.push(`${baseName(path)}\\ · 0 个文件（空目录或已忽略）`);
+          continue;
+        } catch {
+          // 不是目录：当作单个文件加入。
+        }
+      }
+      expanded.push(path);
+    }
+
+    if (expanded.length === 0) {
+      notify({
+        destructive: true,
+        title: "没有可导入的文件",
+        description: dirNotes.length > 0 ? dirNotes.join("；") : undefined,
+      });
+      return;
+    }
+
     setPending((previous) => {
       const set = new Set(previous);
-      for (const path of cleaned) set.add(path);
+      for (const path of expanded) set.add(path);
       return [...set];
     });
     setLastResult(null);
+    notify({
+      title: `已加入 ${expanded.length} 个文件`,
+      description: dirNotes.length > 0 ? dirNotes.slice(0, 3).join("；") : undefined,
+    });
   }
 
   // 浏览页收到宿主拖放后跳到本页：把暂存的路径接过来。
@@ -159,8 +213,7 @@ export function AssetVaultImportPage() {
       const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
         const paths = parsed as string[];
-        addPaths(paths);
-        notify({ title: `已加入拖入的 ${paths.length} 个路径` });
+        void addPaths(paths);
       }
     } catch {
       // 脏数据直接丢弃，不阻塞页面。
@@ -177,15 +230,14 @@ export function AssetVaultImportPage() {
       notify({ destructive: true, title: "请先填写文件或目录路径" });
       return;
     }
-    addPaths(parts);
+    void addPaths(parts);
     setPathDraft("");
-    notify({ title: `已加入 ${parts.length} 条路径` });
   }
 
   async function chooseFiles() {
     const result = await pickFiles();
     if (result.data.length > 0) {
-      addPaths(result.data);
+      void addPaths(result.data);
       return;
     }
     notify({
@@ -199,7 +251,7 @@ export function AssetVaultImportPage() {
   async function chooseFolder() {
     const result = await pickDirectory();
     if (result.data) {
-      addPaths([result.data]);
+      void addPaths([result.data]);
       return;
     }
     notify({
@@ -214,7 +266,22 @@ export function AssetVaultImportPage() {
     event.preventDefault();
     setDropActive(false);
     const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
+    // spec D：目录拖入时给出明确提示，而不是静默丢弃。
+    const hasDirectory = Array.from(event.dataTransfer.items ?? []).some(
+      (item) =>
+        item.kind === "file" &&
+        item.webkitGetAsEntry?.()?.isDirectory === true,
+    );
+    if (files.length === 0) {
+      if (hasDirectory && !bridgeAvailable()) {
+        notify({
+          title: "拖入的是目录",
+          description:
+            "浏览器预览拿不到目录的绝对路径；桌面宿主里拖入目录会自动递归展开成文件。",
+        });
+      }
+      return;
+    }
     const withPath = files
       .map((file) => (file as File & { path?: string }).path)
       .filter((path): path is string => Boolean(path));
@@ -222,14 +289,16 @@ export function AssetVaultImportPage() {
       // 桌面宿主（dragDropEnabled: true）不派发 HTML5 drop，路径走 useHostDrop。
       if (bridgeAvailable()) return;
       notify({
-        title: "拖放没有携带绝对路径",
-        description:
-          "浏览器预览只能拿到文件名；桌面宿主里拖放会直接拿到绝对路径。当前请用「选择文件」或手动粘贴路径。",
+        title: hasDirectory
+          ? "拖入的是目录，浏览器拿不到绝对路径"
+          : "拖放没有携带绝对路径",
+        description: hasDirectory
+          ? "桌面宿主里拖入目录会递归展开；浏览器预览请手动粘贴目录路径（如 D:\\\\Assets）。"
+          : "浏览器预览只能拿到文件名；桌面宿主里拖放会直接拿到绝对路径。当前请用「选择文件」或手动粘贴路径。",
       });
       return;
     }
-    addPaths(withPath);
-    notify({ title: `已加入 ${withPath.length} 个文件` });
+    void addPaths(withPath);
   }
 
   async function runImport() {

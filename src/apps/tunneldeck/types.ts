@@ -94,14 +94,30 @@ export interface ImportCandidate {
   size: number;
   modifiedMs: number;
   tunnel: string | null;
+  /** 由文件名推断的隧道名（与 Rust `suggest_name` 一致），用于预览卡片标题。 */
+  name: string | null;
+  /** 从 YAML 解析出的 tunnel UUID；`tunnel` 是它的旧别名。 */
+  uuid: string | null;
   credentialsFile: string | null;
   credentialsExists: boolean;
   routes: TunnelRoute[];
+  /** ingress 规则条数（不含兜底），与 `routes.length` 相同，便于直接展示。 */
+  routeCount: number;
   catchAll: string | null;
   warnings: string[];
   alreadyImported: boolean;
   parseError: string | null;
   defaultSelected: boolean;
+}
+
+/** `td_read_config_yaml` / `td_export_config` 的返回项：configPath 原文。 */
+export interface ConfigYaml {
+  path: string;
+  content: string;
+  /** 原文行数（`\n` 计数口径与 Rust `lines().count()` 一致）。 */
+  lines: number;
+  /** 仅导出时有值：实际写入的文件路径。 */
+  exportedPath: string | null;
 }
 
 /** `td_import_legacy_configs` 的返回项。 */

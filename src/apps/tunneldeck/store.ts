@@ -10,6 +10,7 @@ import * as React from "react";
 import { getBackend, type DeleteTunnelOptions } from "./backend";
 import type {
   CloudflaredStatus,
+  ConfigYaml,
   ImportCandidate,
   ImportMode,
   ImportReport,
@@ -296,6 +297,20 @@ export const tunnelDeckActions = {
 
   async exportLogs(id: string, content: string): Promise<LogExportResult> {
     return getBackend().exportLogs(id, content);
+  },
+
+  /** 读取 configPath 的磁盘原文（复制 YAML 用）。 */
+  async readConfigYaml(id: string): Promise<ConfigYaml> {
+    return getBackend().readConfigYaml(id);
+  },
+
+  /** 把 YAML 写到 destDir\<name>-<yyyymmdd>.yml。 */
+  async exportConfig(
+    id: string,
+    destDir: string,
+    content: string,
+  ): Promise<ConfigYaml> {
+    return getBackend().exportConfig(id, destDir, content);
   },
 };
 

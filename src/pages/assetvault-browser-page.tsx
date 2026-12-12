@@ -341,6 +341,15 @@ export function AssetVaultBrowserPage() {
     [previewId, library.assets],
   );
 
+  // Phase 4：灯箱序号与 ← → 切换都以「当前视图的排序可见列表」（page.items）为准。
+  const previewIndex = React.useMemo(
+    () =>
+      previewId
+        ? page.items.findIndex((asset) => asset.id === previewId)
+        : -1,
+    [page.items, previewId],
+  );
+
   /* ---------------- 视图状态落盘（spec E） ---------------- */
 
   // 首次 ready：用 settings.lastView 恢复上次的视图/筛选/密度。
@@ -507,6 +516,17 @@ export function AssetVaultBrowserPage() {
       ?.scrollIntoView({ block: "nearest" });
   }
 
+  /** Phase 4：灯箱内切换（← → / 两侧按钮），顺序 = 当前视图的排序可见列表。 */
+  function stepPreview(step: number) {
+    if (previewIndex < 0) return;
+    const next = page.items[previewIndex + step];
+    if (!next) return;
+    setActiveId(next.id);
+    setPreviewId(next.id);
+    setSelectedIds([next.id]);
+    anchorRef.current = next.id;
+  }
+
   // 键盘导航：↑↓←→ 移动、Space/Enter 预览、Ctrl+A 全选、Esc 清空、Delete 入回收站。
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -521,12 +541,43 @@ export function AssetVaultBrowserPage() {
         if (event.key === "Escape") target.blur();
         return;
       }
-      if (event.key === "Escape") {
-        if (previewId) {
+      // Phase 4：灯箱打开时键盘只服务灯箱 —— ← → 切换、Space / Esc 关闭；
+      // 其余快捷键一律吞掉，避免 Ctrl+A / Delete / 方向键落到背后的列表。
+      if (previewId) {
+        // 焦点在视频/音频原生控制条上时，Space 留给播放/暂停。
+        if (
+          event.key === " " &&
+          target instanceof HTMLMediaElement
+        ) {
+          return;
+        }
+        if (event.key === " " || event.key === "Escape") {
+          event.preventDefault();
           setPreviewId(null);
+          return;
+        }
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          stepPreview(1);
+          return;
+        }
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          stepPreview(-1);
+          return;
+        }
+        if (
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown" ||
+          event.key === "Enter" ||
+          event.key === "Delete"
+        ) {
           event.preventDefault();
           return;
         }
+        return;
+      }
+      if (event.key === "Escape") {
         clearSelection();
         setInspectorOpen(false);
         return;
@@ -563,7 +614,7 @@ export function AssetVaultBrowserPage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAsset, activeId, page.items, previewId, selectedIds]);
+  }, [activeAsset, activeId, page.items, previewId, previewIndex, selectedIds]);
 
   // 宿主窗口拖放（spec C）：路径落到导入页，避免在浏览页静默丢弃。
   useHostDrop({
@@ -1885,8 +1936,13 @@ export function AssetVaultBrowserPage() {
 
       <PreviewLightbox
         asset={previewAsset}
+        index={previewIndex}
+        total={page.items.length}
         onClose={() => setPreviewId(null)}
         onOpenExternal={(asset) => void handleOpenFile(asset)}
+        onReveal={(asset) => void handleReveal(asset)}
+        onPrev={() => stepPreview(-1)}
+        onNext={() => stepPreview(1)}
       />
     </div>
   );

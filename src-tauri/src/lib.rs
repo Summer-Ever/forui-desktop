@@ -667,6 +667,9 @@ pub fn run() {
       tunneldeck::commands::td_import_legacy_configs,
       // TunnelDeck Phase 3：路由可达性探测 + 筛选日志导出
       tunneldeck::commands::td_check_endpoint,
+      // TunnelDeck Phase 4：配置原文读取 + YAML 导出
+      tunneldeck::commands::td_read_config_yaml,
+      tunneldeck::commands::td_export_config,
       tunneldeck::commands::td_export_logs
     ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。

@@ -19,6 +19,7 @@ import {
 } from "./seed";
 import type {
   CloudflaredStatus,
+  ConfigYaml,
   ImportCandidate,
   ImportMode,
   ImportReport,
@@ -466,9 +467,12 @@ export function createMockBackend(): TunnelDeckBackend {
         size: 512,
         modifiedMs: Date.now() - 3 * 86_400_000,
         tunnel: LEGACY_UUID,
+        name: "默认配置",
+        uuid: LEGACY_UUID,
         credentialsFile: `%USERPROFILE%\\.cloudflared\\${LEGACY_UUID}.json`,
         credentialsExists: true,
         routes: mainRoutes,
+        routeCount: mainRoutes.length,
         catchAll: "http_status:404",
         warnings: ["未知键 originRequest 已忽略（第 21 行）"],
         alreadyImported: imported(LEGACY_MAIN),
@@ -481,6 +485,8 @@ export function createMockBackend(): TunnelDeckBackend {
         size: 221,
         modifiedMs: Date.now() - 26 * 86_400_000,
         tunnel: null,
+        name: "config-20251102",
+        uuid: null,
         credentialsFile: null,
         credentialsExists: true,
         routes: [
@@ -490,6 +496,7 @@ export function createMockBackend(): TunnelDeckBackend {
             service: "http://localhost:8080",
           },
         ],
+        routeCount: 1,
         catchAll: "http_status:502",
         warnings: [],
         alreadyImported: imported(LEGACY_BACKUP),
@@ -640,6 +647,62 @@ export function createMockBackend(): TunnelDeckBackend {
     });
   }
 
+  /** 浏览器预览没有真实 YAML 文件：按隧道状态现渲染一份等价的托管配置。 */
+  function mockYaml(tunnel: TunnelInfo): string {
+    const lines = [
+      `# TunnelDeck 浏览器预览用配置（非磁盘原文）· ${tunnel.name}`,
+      `tunnel: ${tunnel.uuid}`,
+    ];
+    if (tunnel.credentialsFile) {
+      lines.push(`credentials-file: ${tunnel.credentialsFile}`);
+    }
+    lines.push("ingress:");
+    for (const route of tunnel.routes) {
+      lines.push(`  - hostname: ${route.hostname || route.service}`);
+      if (route.path) lines.push(`    path: ${route.path}`);
+      lines.push(`    service: ${route.service}`);
+    }
+    lines.push(`  - service: ${tunnel.catchAll?.trim() || "http_status:404"}`);
+    return `${lines.join("\n")}\n`;
+  }
+
+  function countConfigLines(content: string): number {
+    const trimmed = content.replace(/(?:\r?\n)+$/, "");
+    return trimmed.length === 0 ? 0 : trimmed.split(/\r?\n/).length;
+  }
+
+  function readConfigYaml(id: string): Promise<ConfigYaml> {
+    advance();
+    const tunnel = tunnels.find((item) => item.id === id);
+    if (!tunnel) return Promise.reject(new Error("隧道不存在或已被删除"));
+    const content = mockYaml(tunnel);
+    return Promise.resolve({
+      path: tunnel.configPath,
+      content,
+      lines: countConfigLines(content),
+      exportedPath: null,
+    });
+  }
+
+  function exportConfig(
+    id: string,
+    destDir: string,
+    content: string,
+  ): Promise<ConfigYaml> {
+    advance();
+    const tunnel = tunnels.find((item) => item.id === id);
+    if (!tunnel) return Promise.reject(new Error("隧道不存在或已被删除"));
+    const body = content.trim().length > 0 ? content : mockYaml(tunnel);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const dir = destDir.replace(/[\\/]+$/, "");
+    return Promise.resolve({
+      path: tunnel.configPath,
+      content: body,
+      lines: countConfigLines(body),
+      exportedPath: `${dir}\\${tunnel.name}-${stamp}.yml`,
+    });
+  }
+
   seedLogs();
 
   return {
@@ -660,5 +723,7 @@ export function createMockBackend(): TunnelDeckBackend {
     importLegacyConfigs,
     checkEndpoint,
     exportLogs,
+    readConfigYaml,
+    exportConfig,
   };
 }

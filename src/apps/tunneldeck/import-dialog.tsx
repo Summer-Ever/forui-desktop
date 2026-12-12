@@ -57,6 +57,108 @@ function formatWhen(ms: number): string {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
 
+/**
+ * 单个候选的导入预览：名字、UUID、规则列表、兜底规则与「新导入 / 已存在」徽标。
+ * 与勾选集合无关——勾选决定导入哪些，预览只反映最后点开的那一份。
+ */
+function ImportPreview({ candidate }: { candidate: ImportCandidate }) {
+  const already = candidate.alreadyImported;
+  return (
+    <aside
+      aria-label="导入预览"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="text-xs font-medium text-foreground">导入预览</span>
+        {candidate.parseError ? (
+          <Badge variant="destructive" className="text-2xs">
+            解析失败
+          </Badge>
+        ) : already ? (
+          <Badge variant="outline" className="gap-1 text-2xs">
+            <CircleAlert aria-hidden="true" className="size-3" />
+            已存在同 UUID 隧道
+          </Badge>
+        ) : (
+          <Badge variant="secondary" className="text-2xs">
+            新导入
+          </Badge>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-0.5">
+        <span className="break-words text-sm font-medium text-foreground">
+          {candidate.name ?? "（未命名配置）"}
+        </span>
+        <span className="break-all font-mono text-2xs text-muted-foreground">
+          uuid {candidate.uuid ?? "—（配置里没有 tunnel）"}
+        </span>
+      </div>
+
+      {candidate.parseError ? (
+        <Alert
+          variant="destructive"
+          title="这个文件无法解析"
+          description={candidate.parseError}
+        />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
+            <span className="num">{candidate.routeCount} 条规则</span>
+            <span>
+              兜底{" "}
+              <span className="font-mono">
+                {candidate.catchAll ?? "http_status:404"}
+              </span>
+            </span>
+          </div>
+
+          <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-background/60">
+            {candidate.routes.length === 0 ? (
+              <li className="px-2 py-1.5 text-2xs text-muted-foreground">
+                没有 hostname 规则，只有兜底
+              </li>
+            ) : (
+              candidate.routes.map((route, index) => (
+                <li
+                  key={`${route.hostname}-${route.path ?? ""}-${index}`}
+                  className="flex flex-col gap-0.5 px-2 py-1.5"
+                >
+                  <span className="break-all font-mono text-2xs text-foreground">
+                    {route.hostname}
+                    {route.path ?? ""}
+                  </span>
+                  <span className="break-all font-mono text-2xs text-muted-foreground">
+                    → {route.service}
+                  </span>
+                </li>
+              ))
+            )}
+          </ul>
+
+          <span className="text-2xs leading-relaxed text-muted-foreground">
+            {already
+              ? "导入将更新这条同 UUID 隧道，不会创建副本；引用模式只更新记录，托管 YAML 仍会被复制模式覆盖。"
+              : "将新建一条隧道记录，原 YAML 保持不变。"}
+          </span>
+          {candidate.credentialsExists ? null : (
+            <span className="text-2xs text-destructive">
+              凭据 JSON 缺失，导入后仍无法启动。
+            </span>
+          )}
+        </>
+      )}
+
+      {candidate.warnings.length > 0 ? (
+        <div className="flex items-start gap-1.5 text-2xs text-muted-foreground">
+          <FileWarning aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+          <span className="break-all">{candidate.warnings.join("；")}</span>
+        </div>
+      ) : null}
+    </aside>
+  );
+}
+
 export interface ImportConfigDialogProps {
   open: boolean;
   onClose: () => void;
@@ -74,6 +176,8 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
   const [error, setError] = React.useState<string | null>(null);
   const [importing, setImporting] = React.useState(false);
   const [report, setReport] = React.useState<ImportReport | null>(null);
+  /** 预览卡展示的候选：最后点开的配置，与勾选集合相互独立。 */
+  const [previewPath, setPreviewPath] = React.useState<string | null>(null);
 
   const scan = React.useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -82,6 +186,9 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
     try {
       const list = await tunnelDeckActions.scanLegacyConfigs();
       setCandidates(list);
+      setPreviewPath(
+        list.find((item) => item.defaultSelected)?.path ?? list[0]?.path ?? null,
+      );
       setSelected(
         new Set(
           list
@@ -116,6 +223,7 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
   if (!open) return null;
 
   const list = candidates ?? [];
+  const preview = list.find((item) => item.path === previewPath) ?? null;
   const selectable = list.filter((item) => !item.parseError);
   const allSelected =
     selectable.length > 0 &&
@@ -181,7 +289,7 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="td-import-title"
-        className="mt-6 flex w-full max-w-2xl flex-col shadow-xl"
+        className="mt-6 flex w-full max-w-4xl flex-col shadow-xl"
       >
         <header className="flex items-start gap-3 border-b border-border px-4 py-3">
           <span className="mt-0.5 text-muted-foreground">
@@ -281,14 +389,22 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
                 </Button>
               </div>
 
-              <ul className="flex max-h-[42vh] flex-col gap-2 overflow-y-auto pr-1">
+              <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
+                <ul className="flex max-h-[46vh] flex-col gap-2 overflow-y-auto pr-1">
                 {list.map((item) => {
                   const checked = selected.has(item.path);
                   const blocked = Boolean(item.parseError);
+                  const previewing = previewPath === item.path;
                   return (
                     <li
                       key={item.path}
-                      className="flex items-start gap-3 rounded-lg border border-border p-3"
+                      onClick={() => setPreviewPath(item.path)}
+                      title="点击预览这条配置的规则"
+                      className={
+                        previewing
+                          ? "flex cursor-pointer items-start gap-3 rounded-lg border border-primary/60 bg-muted/30 p-3"
+                          : "flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 hover:bg-muted/20"
+                      }
                     >
                       <Checkbox
                         className="mt-0.5"
@@ -360,7 +476,20 @@ export function ImportConfigDialog({ open, onClose }: ImportConfigDialogProps) {
                     </li>
                   );
                 })}
-              </ul>
+                </ul>
+                <div className="lg:sticky lg:top-0 lg:self-start">
+                  {preview ? (
+                    <ImportPreview candidate={preview} />
+                  ) : (
+                    <aside className="flex flex-col gap-1.5 rounded-lg border border-dashed border-border p-3 text-2xs text-muted-foreground">
+                      <span className="text-xs font-medium text-foreground">
+                        导入预览
+                      </span>
+                      点击左侧任一配置，查看它的隧道名、UUID 与规则。
+                    </aside>
+                  )}
+                </div>
+              </div>
 
               <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
                 <span className="text-xs font-medium text-foreground">

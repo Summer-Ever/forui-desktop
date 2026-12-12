@@ -131,6 +131,10 @@ export default function TunnelDeckTunnelsPage() {
   /** 待确认停止的隧道 id（confirm_before_stop=true 时才有值）。 */
   const [stopConfirm, setStopConfirm] = React.useState<string[] | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
+  /** 「全部启动/全部停止」执行中，避免重复点击。 */
+  const [bulkRunning, setBulkRunning] = React.useState<"start" | "stop" | null>(
+    null,
+  );
 
   const tunnels = deck.tunnels;
 
@@ -323,6 +327,134 @@ export default function TunnelDeckTunnelsPage() {
     return ids.map(
       (id) => tunnels.find((tunnel) => tunnel.id === id)?.name ?? id,
     );
+  }
+
+  /**
+   * 批量启停的候选集（「全部启动/全部停止」用）。
+   *
+   * 只覆盖 TunnelDeck 托管的隧道：引用模式的 YAML 由外部工具/cloudflared
+   * 自己持有，代管它的生命周期会和外部启动、停止互相打架，所以这里明确跳过，
+   * 并把原因带进 UI（见 skipNote）。
+   */
+  function batchEligible(action: "start" | "stop") {
+    const ids: string[] = [];
+    const reference: string[] = [];
+    const missingCredentials: string[] = [];
+    let alreadyActive = 0;
+    let inactive = 0;
+    for (const tunnel of tunnels) {
+      if (!tunnel.managed) {
+        reference.push(tunnel.name);
+        continue;
+      }
+      if (deck.busyIds.includes(tunnel.id)) continue;
+      if (action === "start") {
+        if (isActive(tunnel.state)) alreadyActive += 1;
+        else if (tunnel.credentialsExists === false) {
+          missingCredentials.push(tunnel.name);
+        } else ids.push(tunnel.id);
+      } else if (isActive(tunnel.state)) {
+        ids.push(tunnel.id);
+      } else {
+        inactive += 1;
+      }
+    }
+    return { ids, reference, missingCredentials, alreadyActive, inactive };
+  }
+
+  function skipNote(
+    action: "start" | "stop",
+    info: ReturnType<typeof batchEligible>,
+  ): string {
+    const parts: string[] = [];
+    if (action === "start") {
+      if (info.alreadyActive > 0) parts.push(`${info.alreadyActive} 个已在运行`);
+      if (info.missingCredentials.length > 0) {
+        parts.push(
+          `缺少凭据 ${info.missingCredentials.length} 个：${info.missingCredentials.join("、")}`,
+        );
+      }
+    } else if (info.inactive > 0) {
+      parts.push(`${info.inactive} 个本来就没运行`);
+    }
+    if (info.reference.length > 0) {
+      parts.push(
+        `引用模式不参与批量启停 ${info.reference.length} 个：${info.reference.join("、")}（YAML 由外部持有）`,
+      );
+    }
+    return parts.join("；");
+  }
+
+  async function startAll(): Promise<void> {
+    const info = batchEligible("start");
+    const note = skipNote("start", info);
+    if (info.ids.length === 0) {
+      notify({
+        title: "没有可批量启动的托管隧道",
+        description: note || undefined,
+      });
+      return;
+    }
+    setBulkRunning("start");
+    const failures: string[] = [];
+    let started = 0;
+    try {
+      for (const id of info.ids) {
+        try {
+          await tunnelDeckActions.start(id);
+          started += 1;
+        } catch (error) {
+          failures.push(`${stopConfirmNames([id])[0]}：${errorText(error)}`);
+        }
+      }
+    } finally {
+      setBulkRunning(null);
+    }
+    notify({
+      title: `已启动 ${started} 个隧道${failures.length > 0 ? `，失败 ${failures.length}` : ""}`,
+      description: [note, ...failures].filter(Boolean).join("；") || undefined,
+      destructive: failures.length > 0,
+    });
+  }
+
+  async function stopAll(ids: readonly string[]): Promise<void> {
+    setBulkRunning("stop");
+    const failures: string[] = [];
+    let stopped = 0;
+    try {
+      for (const id of ids) {
+        try {
+          await tunnelDeckActions.stop(id);
+          stopped += 1;
+        } catch (error) {
+          failures.push(`${stopConfirmNames([id])[0]}：${errorText(error)}`);
+        }
+      }
+    } finally {
+      setBulkRunning(null);
+    }
+    notify({
+      title: `已停止 ${stopped} 个隧道${failures.length > 0 ? `，失败 ${failures.length}` : ""}`,
+      description: failures.join("；") || undefined,
+      destructive: failures.length > 0,
+    });
+  }
+
+  function requestStopAll(): void {
+    const info = batchEligible("stop");
+    if (info.ids.length === 0) {
+      notify({
+        title: "没有正在运行的托管隧道",
+        description: skipNote("stop", info) || undefined,
+      });
+      return;
+    }
+    if (!deck.settings.confirmBeforeStop) {
+      void stopAll(info.ids);
+      return;
+    }
+    // 复用「停止隧道？」确认框；确认后 confirmStop() 逐条 stop。
+    setStopConfirm(info.ids);
   }
 
   function requestDelete(ids: string[]): void {
@@ -552,6 +684,36 @@ export default function TunnelDeckTunnelsPage() {
         subtitle="本地优先的隧道管理：配置、凭据与 cloudflared 进程都留在本机。"
         trailing={
           <>
+            <Button
+              type="button"
+              variant="outline"
+              data-bulk-start-all
+              disabled={bulkRunning !== null || tunnels.length === 0}
+              title="启动所有托管隧道（引用模式不参与批量启停）"
+              onClick={() => void startAll()}
+            >
+              {bulkRunning === "start" ? (
+                <RefreshCw aria-hidden="true" className="animate-spin" />
+              ) : (
+                <Play aria-hidden="true" />
+              )}
+              全部启动
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-bulk-stop-all
+              disabled={bulkRunning !== null || tunnels.length === 0}
+              title="停止所有正在运行的托管隧道（引用模式不参与批量启停）"
+              onClick={requestStopAll}
+            >
+              {bulkRunning === "stop" ? (
+                <RefreshCw aria-hidden="true" className="animate-spin" />
+              ) : (
+                <Square aria-hidden="true" />
+              )}
+              全部停止
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -855,6 +1017,8 @@ export default function TunnelDeckTunnelsPage() {
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <CircleAlert aria-hidden="true" className="size-3.5" />
           停止隧道会中断所有已发布的 hostname；删除前请确认没有其他机器在复用凭据。
+          「全部启动/全部停止」只作用于 TunnelDeck 托管（managed）的隧道，引用模式的
+          YAML 由外部持有，需单独操作。
         </div>
       ) : null}
 

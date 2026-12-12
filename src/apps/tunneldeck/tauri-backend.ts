@@ -19,6 +19,8 @@
  *   td_import_legacy_configs { selections, options }
  *   td_check_endpoint        { host, port, timeoutMs }
  *   td_export_logs           { id, content }
+ *   td_read_config_yaml      { id }
+ *   td_export_config         { id, destDir, content }
  *
  * Tauri 2 会把 camelCase 的 JS 参数映射到 snake_case 的 Rust 参数。
  */
@@ -27,6 +29,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { TunnelDeckBackend, DeleteTunnelOptions } from "./backend";
 import type {
   CloudflaredStatus,
+  ConfigYaml,
   ImportCandidate,
   ImportMode,
   ImportReport,
@@ -74,5 +77,9 @@ export function createTauriBackend(): TunnelDeckBackend {
       invoke<TcpProbe>("td_check_endpoint", { host, port, timeoutMs }),
     exportLogs: (id: string, content: string) =>
       invoke<LogExportResult>("td_export_logs", { id, content }),
+    readConfigYaml: (id: string) =>
+      invoke<ConfigYaml>("td_read_config_yaml", { id }),
+    exportConfig: (id: string, destDir: string, content: string) =>
+      invoke<ConfigYaml>("td_export_config", { id, destDir, content }),
   };
 }

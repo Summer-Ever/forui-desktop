@@ -156,9 +156,15 @@ pub struct ImportCandidate {
     pub size: u64,
     pub modified_ms: u64,
     pub tunnel: Option<String>,
+    /// 导入后会使用的隧道名（由文件名 + UUID 推导，供预览卡片展示）。
+    pub name: Option<String>,
+    /// 解析出的隧道 UUID（与 `tunnel` 同值，单独给出便于前端按 UUID 判定重复）。
+    pub uuid: Option<String>,
     pub credentials_file: Option<String>,
     pub credentials_exists: bool,
     pub routes: Vec<TunnelRoute>,
+    /// ingress 规则条数（不含兜底规则）。
+    pub route_count: usize,
     pub catch_all: Option<String>,
     pub warnings: Vec<String>,
     pub already_imported: bool,
@@ -266,4 +272,19 @@ pub struct LogExportResult {
     pub path: String,
     pub bytes: usize,
     pub lines: usize,
+}
+
+/// 隧道磁盘配置的原文（`td_read_config_yaml` / `td_export_config` 共用）。
+///
+/// 「复制 YAML」用它拿原文（含行数），「导出 YAML」用它回执导出位置；内容来自
+/// `configPath` 指向的真实文件，不是前端按模型重新渲染的结果。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigYaml {
+    /// 源配置文件绝对路径。
+    pub path: String,
+    pub content: String,
+    pub lines: usize,
+    /// 仅导出命令返回：导出文件落盘位置。
+    pub exported_path: Option<String>,
 }
