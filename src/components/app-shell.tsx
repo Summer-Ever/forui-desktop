@@ -4,7 +4,6 @@ import {
   Bell,
   Copy,
   Eraser,
-  Layers,
   Monitor,
   Moon,
   ChevronDown,
@@ -18,6 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import tenonAppIcon from "@/assets/tenon-app-icon.png";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { WindowControls } from "@/components/window-controls";
 import {
@@ -720,12 +720,22 @@ function SidebarContent({
         >
           <div
             className={cn(
-              "mb-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground",
+              "mb-0.5 flex size-8 shrink-0 items-center justify-center",
               rail && "mx-auto",
             )}
             title={rail ? APP_TITLE : undefined}
           >
-            <Layers className="size-4" />
+            {/* The product mark is the real desktop icon — ink tile, paper
+                tenon, vermillion square — not a generic line glyph. The 128 px
+                source drawn at 26 px stays crisp at every DPR the shell
+                supports. */}
+            <img
+              src={tenonAppIcon}
+              alt={rail ? APP_TITLE : ""}
+              data-brand-icon
+              draggable={false}
+              className="size-[26px] shrink-0 select-none rounded-[6px] ring-1 ring-black/10 dark:ring-white/15"
+            />
           </div>
           {!rail ? (
             <>
