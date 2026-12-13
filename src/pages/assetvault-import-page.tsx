@@ -783,7 +783,6 @@ export const route: import("@/lib/page-meta").PageMeta = {
   order: 44,
   desc: "AssetVault：拖放/目录导入与忽略规则",
   status: "demo",
-  edition: "suite",
 };
 
 export default function AssetVaultImportRoute() {

@@ -216,7 +216,7 @@ export function useNavDrag({
 
   React.useEffect(
     () => () => {
-      // Unmount mid-drag (route change, edition swap): drop listeners.
+      // Unmount mid-drag (route change, page switch): drop listeners.
       cleanupRef.current?.();
       cleanupRef.current = null;
       pending.current = null;

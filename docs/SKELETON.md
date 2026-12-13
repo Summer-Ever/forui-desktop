@@ -80,7 +80,7 @@ src/
 ### 1.3 路由如何生效（不要手写路由表）
 
 1. `src/lib/page-modules.ts` 用
-   `import.meta.glob(["/src/pages/*-page.tsx", "!/src/pages/impose-*-page.tsx"], { eager: true })`
+   `import.meta.glob("/src/pages/*-page.tsx", { eager: true })`
    收集所有页面模块；
 2. `page-meta.ts` 读取每个模块的 `route: PageMeta`，按 `PAGE_GROUP_ORDER` → `order` → `title` 排序；
 3. `page-outlet.tsx` 用 `findPage(route) ?? PAGES[0]` 选中页面；
@@ -93,8 +93,8 @@ src/
 - 组件可以是 `export default`，也可以是**首字母大写的命名导出**（`resolveComponent` 兼容旧页面）；
 - 没有手写路由表可改；新增页面不需要动 `navigation.ts`、`App.tsx`、`page-outlet.tsx`。
 
-`src/pages/impose-*-page.tsx` 属于另一个 edition，被 suite 构建的 glob 排除；不要用
-`impose-` 前缀命名普通页面。
+拼版应用（Tenon Impose）已独立到 https://github.com/Summer-Ever/forui-impose ，
+本仓库只构建三合一 suite，不再有第二个 edition 或 `impose-` 前缀页面。
 
 ---
 
@@ -113,7 +113,6 @@ export interface PageMeta {
   order: number;       // 同组排序；只影响默认顺序
   desc: string;        // 一句话：给谁、解决什么
   status: PageStatus;  // "core" | "keep" | "demo"
-  edition?: "suite" | "impose"; // 省略 = 两个 edition 都有
   app?: PageApp;       // 应用归属：tunneldeck | legion | assetvault
   parent?: string;     // 应用子页的父路由，必须等于根页 path
 }
@@ -128,7 +127,6 @@ export interface PageMeta {
 | `order` | 是 | 数字，小在前；新页面默认放同组末尾。 |
 | `desc` | 是 | 一行中文，会出现在命令面板/页面头，建议 12–28 字。 |
 | `status` | 是 | 仅作标记：`core` 核心、`keep` 保留、`demo` 演示；目前不参与过滤。 |
-| `edition` | 否 | `impose` 页面会被 suite 的 glob 排除；`suite` 页面不会进 impose 构建。 |
 | `app` | 否 | 只有三个应用子页需要；普通页面留空。 |
 | `parent` | 否 | 只有应用子页需要；根页留空。写错会变成“普通页面 + 不套浮层”或 404 回退。 |
 
@@ -167,7 +165,6 @@ export const route: PageMeta = {
   order: 20,
   desc: "触发条件 → 目标模式/命令 的规则增删改",
   status: "core",
-  edition: "suite",
   app: "legion",
   parent: "/legion",     // 必须等于根页 path
 };
@@ -187,7 +184,7 @@ export const route: PageMeta = {
 ```ts
 import {
   PAGES, PAGE_PATHS, DEFAULT_PAGE_PATH,
-  findPage, pageIcon, pagesByGroup, pagesForEdition, appSections,
+  findPage, pageIcon, pagesByGroup, appSections,
 } from "@/lib/page-meta";
 
 findPage("/foo");       // RegisteredPage | undefined
@@ -196,7 +193,7 @@ pagesByGroup();         // { group, pages }[]（已过滤 app/parent，空组消
 appSections();          // 三个应用的 root + children
 ```
 
-`DEFAULT_PAGE_PATH`：impose 构建是 `/impose-import`，suite 是 `/overview`。
+`DEFAULT_PAGE_PATH`：`/overview`。
 未知 hash 不会 404，而是渲染 `PAGES[0]`（通常是 `/overview`）。
 
 ---
@@ -740,8 +737,7 @@ export const fooActions = {
 ```powershell
 npm run typecheck        # tsc -b（等价 npx tsc -b）
 npm run lint             # oxlint
-npm run build            # tsc -b && node scripts/build-web.mjs suite
-npm run build:web:impose # 改到 impose edition 时
+npm run build            # tsc -b && vite build
 ```
 
 Rust 侧（需要本机 Rust 工具链，且不要与并行执行器抢锁时运行）：
@@ -751,7 +747,7 @@ cd src-tauri
 cargo test
 ```
 
-> 说明：`package.json` 的 `build` 已经是 `tsc -b && node scripts/build-web.mjs suite`；
+> 说明：`package.json` 的 `build` 是 `tsc -b && vite build`；
 > 根 `README.md` 第 39 行注释仍写“vite build”，以 `package.json` 为准。
 
 ### 6.2 真机 CDP（Tauri 窗口）

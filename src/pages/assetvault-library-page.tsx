@@ -856,7 +856,6 @@ export const route: import("@/lib/page-meta").PageMeta = {
   order: 45,
   desc: "AssetVault：库根目录、忽略规则、索引状态与重建",
   status: "demo",
-  edition: "suite",
 };
 
 export default function AssetVaultSettingsRoute() {

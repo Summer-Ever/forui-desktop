@@ -584,7 +584,6 @@ export const route: PageMeta = {
   order: 10,
   desc: "当前电源状态、性能模式、键盘灯与自动切换总览",
   status: "core",
-  edition: "suite",
 };
 
 export default function LegionOverviewRoute() {

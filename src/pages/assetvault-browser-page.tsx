@@ -3329,7 +3329,6 @@ export const route: import("@/lib/page-meta").PageMeta = {
   order: 42,
   desc: "AssetVault：本地素材与产出资产管理（项目树 / 网格 / 检查器）",
   status: "demo",
-  edition: "suite",
 };
 
 export default function AssetVaultBrowserRoute() {

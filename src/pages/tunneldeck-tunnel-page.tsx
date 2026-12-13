@@ -133,7 +133,6 @@ export const route = {
   order: 11,
   desc: "单个隧道的运行状态、ingress 规则、凭据来源与 YAML 预览。",
   status: "keep",
-  edition: "suite",
 } as const;
 
 export const title = route.title;

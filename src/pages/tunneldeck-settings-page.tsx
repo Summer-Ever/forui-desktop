@@ -65,7 +65,6 @@ export const route = {
   order: 14,
   desc: "cloudflared 路径与登录、自动重连、开机启动、托盘与日志缓冲。",
   status: "keep",
-  edition: "suite",
 } as const;
 
 export const title = route.title;

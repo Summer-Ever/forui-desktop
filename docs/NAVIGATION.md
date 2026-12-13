@@ -234,7 +234,6 @@ export const route: PageMeta = {
   order: 20,
   desc: "触发条件 → 目标模式/命令 的规则增删改",
   status: "core",
-  edition: "suite",
   app: "legion",          // 归到 LegionAuto 父条目
   parent: "/legion",      // 必须是该应用根页的 path
 };
@@ -276,7 +275,7 @@ localStorage.getItem("forui.nav.order.v1");
 
 | 现象 | 原因 | 修法 |
 | --- | --- | --- |
-| 页面在侧栏不出现 | 文件没有 `route` 导出、分组为空、`edition` 不匹配 | 查 `PAGES`、`pagesByGroup()`；见 `docs/PAGE-RECIPE.md` 错误清单 |
+| 页面在侧栏不出现 | 文件没有 `route` 导出、分组为空 | 查 `PAGES`、`pagesByGroup()`；见 `docs/PAGE-RECIPE.md` 错误清单 |
 | 应用子页变成了普通侧栏项 | 只写 `group` 没写 `app`，或 `parent` 写错 | 补 `app`，`parent` 精确匹配根页 `path` |
 | 应用父条目点击 404 | 根页的 `path` 与 `APP_NAV_META.root` 不一致 | 改根页 `path` 或同步元数据 |
 | 拖拽后刷新顺序回退 | 只调了 `reorderEntry` 没 `writeNavOrder` | 走 `useNavOrder().move/moveKey` |

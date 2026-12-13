@@ -109,7 +109,6 @@ export const route = {
   order: 10,
   desc: "本地优先的 Cloudflare Tunnel 管理：状态、启动/停止、自启与批量操作。",
   status: "keep",
-  edition: "suite",
 } as const;
 
 export const title = route.title;

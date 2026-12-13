@@ -26,7 +26,6 @@ export const route: PageMeta = {
   order: 10,
   desc: "全仓组件/页面的用途、状态与删留建议",
   status: "core",
-  edition: "suite",
 };
 
 type CatalogStatus = "core" | "keep" | "demo";

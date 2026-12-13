@@ -6,8 +6,8 @@
  * added or removed in parallel without editing a shared table. This module only
  * keeps the URL <-> slug translation and the app-level strings.
  *
- * The product name/subtitle depend on the build edition; they live in
- * `src/lib/edition.ts` and are re-exported here so existing imports keep
+ * The product name/subtitle live in `src/lib/edition.ts` and are re-exported
+ * here so existing imports keep
  * working.
  */
 export { APP_SUBTITLE, APP_TITLE } from "./edition";

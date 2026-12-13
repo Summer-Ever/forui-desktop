@@ -5,7 +5,7 @@
  * `tauri-plugin-dialog`，所以复用已有的 `assetvault_pick_directory`
  * （PowerShell + WinForms 目录选择框，取消返回 null），避免为了一个对话框
  * 新增依赖。浏览器预览（Vite 页面）没有原生选择器，退化成 Blob 下载，
- * 与 `src/apps/impose/export-pdf.ts` 的 downloadBytes 同一套做法。
+ * 与导出 PDF 时的 downloadBytes 同一套做法。
  */
 import { isTauriHost } from "@/lib/tauri-host";
 

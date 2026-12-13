@@ -121,7 +121,6 @@ export const route: PageMeta = {
   order: 70,
   desc: "触发条件 → 目标模式 的规则增删改",
   status: "core",
-  edition: "suite",
   app: "legion",          // tunneldeck | legion | assetvault
   parent: "/legion",      // 必须等于根页 path
 };
@@ -257,7 +256,7 @@ node tools/real-shot.mjs
 | 现象 | 真实原因 | 修法 |
 | --- | --- | --- |
 | 访问 `#/foo` 显示首页/概览，不是 404 | **本骨架没有 404**：`PageOutlet` 用 `findPage(route) ?? PAGES[0]` 静默回退。原因通常是 `path` 大小写/尾斜杠、`route` 未导出、文件名不是 `*-page.tsx`、或 `PAGES` 排序后第一条不是你的页 | 查 `findPage("/foo")`；确认文件名、`route` 导出、path 小写无尾斜杠；`Ctrl+K` 能否搜到 |
-| 侧栏没有新页面 | `group` 拼错、`route` 缺失、`edition` 不匹配、文件名 glob 不匹配 | 用 `pagesByGroup()` 打印分组；确认 `group` 是三个之一；impose 页不要用 suite 名字 |
+| 侧栏没有新页面 | `group` 拼错、`route` 缺失、文件名 glob 不匹配 | 用 `pagesByGroup()` 打印分组；确认 `group` 是三个之一 |
 | 图标显示成方框 | `icon` 不在 `ICONS` 14 个白名单里，`pageIcon()` 静默回退 `Box` | 换白名单图标，或协调后把它加进 `page-meta.ts` 的 `ICONS` |
 | 分组写错但没报错 | 从变量/JSON 动态拼的字符串绕过了 TS 字面量检查 | 写字符串字面量；跑 `npm run typecheck` |
 | 页面撑出滚动条/双滚动 | 根节点 `h-full overflow-y-auto`，但外层（`main`、`PageOverlay`）已经 `overflow-hidden`/`overflow-y-auto`；Overlay 子页最常见 | 普通路由页保留 `h-full overflow-y-auto`；Overlay 子页去掉这两个类，交给浮层滚 |
@@ -270,7 +269,7 @@ node tools/real-shot.mjs
 | 改了页面但窗口标题不变 | `useDocumentTitle` 用 `findPage(slug.toLowerCase())`；页面未注册或 path 不匹配 | 先让 `findPage` 命中 |
 | 加了新图标后 TS 过但 UI 回退 | 只 import 了 lucide，没登记 `ICONS` | 必须同时改 `ICONS` 映射；仅 import 不够 |
 | `npm run new:page` 不认参数 | npm 会把 `--` 后的参数透传；漏了 `--` 会被 npm 吃掉 | 写成 `npm run new:page -- --path "/foo" …` |
-| 构建产物旧 | README 第 39 行注释仍写 `vite build`，实际是 `scripts/build-web.mjs` | 以 `package.json` 为准；`npm run build` / `npm run build:web:impose` |
+| 构建产物旧 | 改完代码没重新构建，或看错产物目录 | 以 `package.json` 为准；`npm run build` |
 | 暗色下颜色刺眼 | `bg-white` / `text-black` / `text-red-500` 绕过令牌 | 用 `bg-background`/`text-foreground`/`text-destructive` 等令牌类 |
 | 字体发虚 | 用了 `transform: scale()` 或自造 `rem` 字号 | 缩放走 `display.tsx` 的 CSS zoom；字号用 `text-sm` 等 `--fs-*` 工具类 |
 

@@ -706,7 +706,6 @@ export const route: PageMeta = {
   order: 20,
   desc: "触发条件 → 目标模式/命令 的规则增删改",
   status: "core",
-  edition: "suite",
 };
 
 export default function LegionRulesRoute() {

@@ -513,7 +513,6 @@ export const route: PageMeta = {
   order: 30,
   desc: "按天回放模式切换事件与运行日志",
   status: "core",
-  edition: "suite",
 };
 
 export default function LegionHistoryRoute() {

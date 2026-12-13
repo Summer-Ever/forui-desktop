@@ -17,6 +17,10 @@ Windows 桌面端骨架应用：**Tauri 2 + React 19 + TypeScript + Tailwind CSS
 - **托盘**：显示主窗口 / 退出；`--silent` 或静默开关为真时不弹窗
 - **安装包**：NSIS，默认装到非 C 盘（D→Z 逐个探测空闲空间），带卸载清理（结束进程、删除自启项）
 
+## 相关项目
+
+拼版应用（Tenon Impose）已独立为 [forui-impose](https://github.com/Summer-Ever/forui-impose)：版式、骑马钉/胶装/单页装订、装订预览与 PNG 导出。本仓库只保留三合一 suite。
+
 ## 开发
 
 ```bash

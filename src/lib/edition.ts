@@ -1,19 +1,15 @@
 /**
- * Build-time edition switch.
+ * Product identity for the Tenon 榫卯 desktop app.
  *
- * One repository produces two independent Windows applications:
- *   suite  — Tenon 榫卯: shell + LegionAuto / TunnelDeck / AssetVault
- *   impose — Tenon Impose 拼版: shell + the four imposition pages only
+ * The repository used to carry two editions in one codebase. The imposition
+ * app (Tenon Impose) now lives in its own repository:
+ * https://github.com/Summer-Ever/forui-impose
  *
- * `scripts/build-web.mjs` sets `VITE_EDITION` before Vite starts, so the value
- * is baked into each bundle and the page registry can be pruned statically.
+ * Only the suite edition is built here.
  */
-export type Edition = "suite" | "impose";
+export type Edition = "suite";
 
-export const EDITION: Edition =
-  import.meta.env.VITE_EDITION === "impose" ? "impose" : "suite";
+export const EDITION: Edition = "suite";
 
-export const APP_TITLE =
-  EDITION === "impose" ? "Tenon Impose 拼版" : "Tenon 榫卯";
-export const APP_SUBTITLE =
-  EDITION === "impose" ? "拼版与装订" : "三合一工作台";
+export const APP_TITLE = "Tenon 榫卯";
+export const APP_SUBTITLE = "三合一工作台";

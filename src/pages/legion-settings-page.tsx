@@ -490,7 +490,6 @@ export const route: PageMeta = {
   order: 40,
   desc: "开机常驻、轮询间隔、历史保留与维护诊断",
   status: "core",
-  edition: "suite",
 };
 
 export default function LegionSettingsRoute() {

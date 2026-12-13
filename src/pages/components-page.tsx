@@ -1223,7 +1223,6 @@ export const route = {
   order: 20,
   desc: "全部基础组件的真实示例与删留建议",
   status: "core",
-  edition: "suite",
 } as const satisfies PageMeta;
 
 export default function ComponentsPage() {

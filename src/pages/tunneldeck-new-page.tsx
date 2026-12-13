@@ -103,7 +103,6 @@ export const route = {
   order: 12,
   desc: "分步创建或编辑 Cloudflare Tunnel：基本信息、ingress 规则、运行选项与 YAML 预览。",
   status: "keep",
-  edition: "suite",
 } as const;
 
 export const title = route.title;

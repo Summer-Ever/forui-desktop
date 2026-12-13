@@ -303,4 +303,4 @@ console.log(`
      截图/断言见 docs/SKELETON.md 第 6 节。
   5. 不要手动改路由表：src/lib/page-modules.ts 的 glob 已自动注册。
 
-注意：页面是否显示取决于 group/edition；应用子页还需要手动补 app/parent。`);
+注意：页面是否显示取决于 group；应用子页还需要手动补 app/parent。`);

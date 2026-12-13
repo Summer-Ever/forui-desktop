@@ -982,7 +982,6 @@ export const route: import("@/lib/page-meta").PageMeta = {
   order: 43,
   desc: "AssetVault：项目树、层级、封面与绑定文件夹",
   status: "demo",
-  edition: "suite",
 };
 
 export default function AssetVaultProjectsRoute() {

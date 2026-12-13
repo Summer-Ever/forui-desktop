@@ -1,16 +1,14 @@
 import type { PageModule } from "./page-meta";
 
 /**
- * Page modules for the Tenon 榫卯 (suite) build.
+ * Page modules for the Tenon 榫卯 app.
  *
- * The impose pages live in the same folder but belong to the standalone
- * Tenon Impose application. They are excluded from the glob (not merely
- * filtered at runtime) so their code never reaches `dist/`; the impose build
- * swaps this module for `page-modules.impose.ts` through a Vite alias.
+ * Every `src/pages/*-page.tsx` that exports `route` is registered eagerly.
+ * The standalone imposition app lives in its own repository now, so there is
+ * no second page glob or edition-specific alias.
  */
-const modules = import.meta.glob(
-  ["/src/pages/*-page.tsx", "!/src/pages/impose-*-page.tsx"],
-  { eager: true },
-) as Record<string, PageModule>;
+const modules = import.meta.glob("/src/pages/*-page.tsx", {
+  eager: true,
+}) as Record<string, PageModule>;
 
 export default modules;

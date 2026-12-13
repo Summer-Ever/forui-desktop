@@ -153,7 +153,6 @@ export const route = {
   order: 13,
   desc: "实时查看 cloudflared 的 stdout/stderr，支持级别筛选、搜索高亮、暂停、复制、导出与清空。",
   status: "keep",
-  edition: "suite",
 } as const;
 
 export const title = route.title;
