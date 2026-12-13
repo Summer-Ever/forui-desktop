@@ -36,7 +36,7 @@ import { Slider } from "@/components/ui/slider";
 import { SplitButton } from "@/components/ui/split-button";
 import { Switch } from "@/components/ui/switch";
 import { hashForRoute } from "@/lib/navigation";
-import type { PageGroup, PageMeta } from "@/lib/page-meta";
+import type { PageMeta } from "@/lib/page-meta";
 
 import {
   KBD_BRIGHTNESS_LABELS,
@@ -90,6 +90,9 @@ export function LegionOverviewPage() {
   const brightness = brightnessDraft ?? status?.kbdLight.brightness ?? 0;
   const autoRunning = status ? !status.paused : false;
   const busy = pending !== null;
+  const capabilities = status?.capabilities ?? null;
+  const canSetPower = capabilities?.powerModeSet === true;
+  const canSetKbd = capabilities?.kbdLight === true;
 
   const switchMode = (mode: PowerMode) => {
     void setLegionPowerMode(mode);
@@ -103,11 +106,7 @@ export function LegionOverviewPage() {
         trailing={
           <>
             <Badge variant={source === "native" ? "secondary" : "outline"}>
-              {source === "native"
-                ? "本机后端"
-                : source === "mock"
-                  ? "模拟数据"
-                  : "等待后端"}
+              {source === "native" ? "本机实时数据" : "等待后端"}
             </Badge>
             <Button
               variant="outline"
@@ -130,14 +129,20 @@ export function LegionOverviewPage() {
               {autoRunning ? "暂停自动化" : "恢复自动化"}
             </Button>
             <SplitButton
-              label={powerMode ? `切到 ${MODE_LABELS[powerMode]}` : "切换模式"}
-              disabled={!status || pending === "power"}
+              label={
+                canSetPower
+                  ? powerMode
+                    ? `切到 ${MODE_LABELS[powerMode]}`
+                    : "切换模式"
+                  : "切换模式（不可用）"
+              }
+              disabled={!status || pending === "power" || !canSetPower}
               onClick={() => switchMode(powerMode === "performance" ? "balanced" : "performance")}
               menuLabel="选择性能模式"
               actions={POWER_MODE_ORDER.map((mode) => ({
                 label: MODE_LABELS[mode],
                 onSelect: () => switchMode(mode),
-                disabled: mode === powerMode,
+                disabled: mode === powerMode || !canSetPower,
               }))}
             />
           </>
@@ -149,6 +154,15 @@ export function LegionOverviewPage() {
           className="mt-4"
           variant={hint.tone === "error" ? "destructive" : hint.tone === "warn" ? "warning" : "success"}
           title={hint.text}
+        />
+      ) : null}
+
+      {status && capabilities && (!canSetPower || !canSetKbd) ? (
+        <Alert
+          className="mt-4"
+          variant="warning"
+          title="部分能力当前不可用（如实标注，不做假成功）"
+          description={capabilities.notes.join("；")}
         />
       ) : null}
 
@@ -191,7 +205,9 @@ export function LegionOverviewPage() {
           icon={powerMode ? MODE_ICON[powerMode] : Gauge}
           label="当前性能模式"
           value={powerMode ? rawModeName(status?.powerModeRaw ?? null) : "—"}
-          hint={powerMode ? MODE_HINT[powerMode] : "非管理员时读缓存值"}
+          hint={
+            powerMode ? (status?.powerModeDetail ?? MODE_HINT[powerMode]) : "模式读数不可用"
+          }
           badge={powerMode ? MODE_LABELS[powerMode] : "未知"}
           loading={loading}
         />
@@ -222,7 +238,7 @@ export function LegionOverviewPage() {
                   自动化与驱动
                 </h3>
                 <Badge variant="outline" className="num">
-                  {status?.version ?? "v1.2.1"}
+                  {status?.version ?? "—"}
                 </Badge>
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
@@ -242,6 +258,11 @@ export function LegionOverviewPage() {
                         ? `SmartFanMode = ${status.powerModeRaw}`
                         : "缓存值未知"
                       : "读取中"}
+                  </Badge>
+                </StatusRow>
+                <StatusRow label="模式读数来源">
+                  <Badge variant="outline" className="num" title={status?.powerModeDetail}>
+                    {status?.powerModeSource ?? "—"}
                   </Badge>
                 </StatusRow>
                 <StatusRow label="管理员权限">
@@ -295,7 +316,7 @@ export function LegionOverviewPage() {
                   onClick={() => void setLegionElevated()}
                 >
                   <ShieldAlert className="size-3.5" />
-                  以管理员重新启动
+                  如何提权
                 </Button>
                 <Button
                   variant="ghost"
@@ -322,14 +343,14 @@ export function LegionOverviewPage() {
                   id="legion-kbd-switch"
                   aria-label="键盘灯开关"
                   checked={status?.kbdLight.on ?? false}
-                  disabled={!status || pending === "kbd"}
+                  disabled={!status || pending === "kbd" || !canSetKbd}
                   onCheckedChange={(checked) => void setLegionKbdLight(checked, brightness)}
                 />
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                源仓库只通过 iot_driver 暴露「开 / 关」；亮度档位是移植层补的模型，需要后端
-                <span className="num"> legion_kbd_set </span>
-                接线。
+                {canSetKbd
+                  ? "通过厂商 KbdLightService 写入「开 / 关」与亮度档位。"
+                  : "当前进程读不到厂商键盘灯通道：开关与档位只反映读数，点击不会假装成功。"}
               </p>
 
               <div className="mt-4 flex items-center gap-3">
@@ -339,7 +360,7 @@ export function LegionOverviewPage() {
                   min={0}
                   max={3}
                   step={1}
-                  disabled={!status || !status.kbdLight.on || pending === "kbd"}
+                  disabled={!status || !status.kbdLight.on || pending === "kbd" || !canSetKbd}
                   onValueChange={(next) => setBrightnessDraft(next[0] ?? 0)}
                   onValueCommit={(next) => {
                     setBrightnessDraft(null);
@@ -441,7 +462,7 @@ export function LegionOverviewPage() {
                 icon={<CircleAlert />}
                 title={loading ? "正在读取事件…" : "今天还没有事件"}
                 subtitle={
-                  loading ? "首次加载约 1 秒" : "记录器运行后，锁屏、插拔电源都会出现在这里"
+                  loading ? "首次加载约 1 秒" : "记录器运行后，模式切换、插拔电源都会出现在这里"
                 }
               />
             ) : (
@@ -466,7 +487,7 @@ export function LegionOverviewPage() {
             ? "永久"
             : `${settings.historyRetentionDays} 天`}{" "}
           · 数据由{" "}
-          <span className="num">{source === "mock" ? "legion_* 模拟层" : "legion_* 命令"}</span>{" "}
+          <span className="num">legion_* 命令</span>{" "}
           提供
         </p>
       ) : null}
@@ -553,13 +574,13 @@ function RecentEventTile({ event }: { event: LegionEventRecord }) {
   );
 }
 
-const LEGION_GROUP = "应用" as unknown as PageGroup;
 
 export const route: PageMeta = {
   path: "/legion",
   title: "LegionAuto 总览",
   icon: "LayoutDashboard",
-  group: LEGION_GROUP,
+  group: "主导航",
+  app: "legion",
   order: 10,
   desc: "当前电源状态、性能模式、键盘灯与自动切换总览",
   status: "core",
@@ -569,3 +590,6 @@ export const route: PageMeta = {
 export default function LegionOverviewRoute() {
   return <LegionOverviewPage />;
 }
+
+
+

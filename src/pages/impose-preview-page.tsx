@@ -309,7 +309,7 @@ export const route: PageMeta = {
   path: "/impose-preview",
   title: "拼版 · 打印预览",
   icon: "Table2",
-  group: "应用",
+  group: "主导航",
   order: 42,
   desc: "纸张视角逐张校验正反面与源页对应关系",
   status: "core",
@@ -319,3 +319,4 @@ export const route: PageMeta = {
 export default function ImposePreviewRoute() {
   return <ImposePreviewPage />;
 }
+

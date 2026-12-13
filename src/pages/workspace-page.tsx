@@ -336,9 +336,10 @@ function TaskTileList({
   );
 }
 
-export const route: import("@/lib/page-meta").PageMeta = { path: "/workspace", title: "工作区", icon: "FolderKanban", group: "主导航", order: 20, desc: "分栏表单、筛选与列表管理示例", status: "core", edition: "suite" };
+export const route: import("@/lib/page-meta").PageMeta = { path: "/workspace", title: "工作区", icon: "FolderKanban", group: "示例", order: 20, desc: "分栏表单、筛选与列表管理示例", status: "core", edition: "suite" };
 
 /** Registry adapter: the shell mounts pages without props. */
 export default function WorkspaceRoute() {
   return <WorkspacePage />;
 }
+

@@ -543,7 +543,7 @@ export const route: PageMeta = {
   path: "/impose-import",
   title: "拼版 · 导入",
   icon: "Boxes",
-  group: "应用",
+  group: "主导航",
   order: 40,
   desc: "导入 PDF / EPUB / 图片，检查页数与装订方向",
   status: "core",
@@ -553,3 +553,4 @@ export const route: PageMeta = {
 export default function ImposeImportRoute() {
   return <ImposeImportPage />;
 }
+

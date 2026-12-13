@@ -10,6 +10,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
 mod assetvault;
+mod legionauto;
 mod tunneldeck;
 
 // 窗口生命周期约定：关闭主窗口的语义由 TunnelDeck 设置 `close_to_tray` 决定。
@@ -670,7 +671,24 @@ pub fn run() {
       // TunnelDeck Phase 4：配置原文读取 + YAML 导出
       tunneldeck::commands::td_read_config_yaml,
       tunneldeck::commands::td_export_config,
-      tunneldeck::commands::td_export_logs
+      tunneldeck::commands::td_export_logs,
+      // LegionAuto（16 个命令；契约见 src/apps/legion/api.ts）
+      legionauto::commands::legion_status,
+      legionauto::commands::legion_rules,
+      legionauto::commands::legion_rule_save,
+      legionauto::commands::legion_rule_delete,
+      legionauto::commands::legion_rule_set_enabled,
+      legionauto::commands::legion_rule_run,
+      legionauto::commands::legion_pause_set,
+      legionauto::commands::legion_power_set,
+      legionauto::commands::legion_kbd_set,
+      legionauto::commands::legion_settings,
+      legionauto::commands::legion_settings_save,
+      legionauto::commands::legion_history_day,
+      legionauto::commands::legion_log_tail,
+      legionauto::commands::legion_history_prune,
+      legionauto::commands::legion_tasks_register,
+      legionauto::commands::legion_tasks_unregister
     ])
     // 关闭主窗口只隐藏到托盘；托盘「退出」才是真正的进程退出。
     // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。
@@ -736,6 +754,9 @@ pub fn run() {
 
       // TunnelDeck：1.5s 后按 start_tunnels_on_launch 自动拉起隧道，并常驻自动重连监管。
       tunneldeck::commands::autostart_tunnels(app.handle());
+
+      // LegionAuto：后台采样线程（真实电源模式/电量/AC 变化 → 事件流与日志）。
+      legionauto::sampler::start();
 
       Ok(())
     })

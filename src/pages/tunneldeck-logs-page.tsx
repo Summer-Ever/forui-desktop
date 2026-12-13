@@ -147,7 +147,9 @@ export const route = {
   path: "/tunneldeck/logs",
   title: "运行日志",
   icon: "ScrollText",
-  group: "应用",
+  group: "主导航",
+  app: "tunneldeck",
+  parent: "/tunneldeck/tunnels",
   order: 13,
   desc: "实时查看 cloudflared 的 stdout/stderr，支持级别筛选、搜索高亮、暂停、复制、导出与清空。",
   status: "keep",
@@ -605,3 +607,5 @@ export default function TunnelDeckLogsPage() {
     </div>
   );
 }
+
+

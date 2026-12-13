@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { SectionHeader } from "@/components/section-header";
+import { useOverlayDirty } from "@/components/page-overlay";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -101,6 +102,9 @@ export function AssetVaultImportPage() {
   const [rulesDraft, setRulesDraft] = React.useState("");
   const [lastResult, setLastResult] = React.useState<ImportResult | null>(null);
   const [initialized, setInitialized] = React.useState(false);
+
+  // 浮层守门：已选素材但还没导入时，点灰区先确认，避免误丢选择。
+  useOverlayDirty(pending.length > 0);
 
   React.useEffect(() => {
     if (initialized || library.status !== "ready") return;
@@ -727,7 +731,8 @@ export function AssetVaultImportPage() {
               </Button>
             </div>
             <p className="text-2xs leading-relaxed text-muted-foreground">
-              按文件名匹配，支持 `*` 与 `?` 通配；`.git`、`node_modules` 这类目录名也按文件名比较。
+              按文件名匹配，支持 `*` 与 `?` 通配；`.git`、
+              `node_modules` 这类目录名也按文件名比较。
             </p>
           </div>
 
@@ -771,7 +776,9 @@ export const route: import("@/lib/page-meta").PageMeta = {
   path: "/assetvault-import",
   title: "导入",
   icon: "Layers",
-  group: "应用",
+  group: "主导航",
+  app: "assetvault",
+  parent: "/assetvault",
   order: 44,
   desc: "AssetVault：拖放/目录导入与忽略规则",
   status: "demo",
@@ -781,3 +788,5 @@ export const route: import("@/lib/page-meta").PageMeta = {
 export default function AssetVaultImportRoute() {
   return <AssetVaultImportPage />;
 }
+
+

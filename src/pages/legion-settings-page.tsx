@@ -39,7 +39,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { hashForRoute } from "@/lib/navigation";
-import type { PageGroup, PageMeta } from "@/lib/page-meta";
+import type { PageMeta } from "@/lib/page-meta";
 
 import {
   KBD_BRIGHTNESS_LABELS,
@@ -96,7 +96,7 @@ export function LegionSettingsPage() {
         trailing={
           <>
             <Badge variant={source === "native" ? "secondary" : "outline"}>
-              {source === "native" ? status?.version ?? "本机后端" : "模拟数据"}
+              {source === "native" ? status?.version ?? "本机后端" : "等待后端"}
             </Badge>
             <Button
               variant="outline"
@@ -145,7 +145,7 @@ export function LegionSettingsPage() {
             <Tile
               icon={<Activity />}
               title="性能模式记录器"
-              subtitle="每 2 秒采样一次 SmartFanMode（ModeSampler.ps1 的 IntervalSeconds 默认 2）"
+              subtitle="后台采样线程按「轮询间隔」读取电源模式与电量，变化时写入事件流"
               details={
                 <span className="text-xs text-muted-foreground">
                   记录器：{status?.samplerRunning ? "运行中" : "未运行"} · 关闭后事件页不再新增
@@ -204,7 +204,7 @@ export function LegionSettingsPage() {
                   disabled={busy || status?.elevated === true}
                   onClick={() => void setLegionElevated()}
                 >
-                  提权重启
+                  如何提权
                 </Button>
               }
             />
@@ -479,13 +479,14 @@ export function LegionSettingsPage() {
   );
 }
 
-const LEGION_GROUP = "应用" as unknown as PageGroup;
 
 export const route: PageMeta = {
   path: "/legion-settings",
   title: "LegionAuto 设置",
   icon: "Settings2",
-  group: LEGION_GROUP,
+  group: "主导航",
+  app: "legion",
+  parent: "/legion",
   order: 40,
   desc: "开机常驻、轮询间隔、历史保留与维护诊断",
   status: "core",
@@ -495,3 +496,6 @@ export const route: PageMeta = {
 export default function LegionSettingsRoute() {
   return <LegionSettingsPage />;
 }
+
+
+

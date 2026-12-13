@@ -510,7 +510,7 @@ export const route: PageMeta = {
   path: "/impose-layout",
   title: "拼版 · 排版",
   icon: "Layers",
-  group: "应用",
+  group: "主导航",
   order: 41,
   desc: "选择 2-up / 4-up / 骑马钉，调边距、缩放与裁切标记",
   status: "core",
@@ -520,3 +520,4 @@ export const route: PageMeta = {
 export default function ImposeLayoutRoute() {
   return <ImposeLayoutPage />;
 }
+

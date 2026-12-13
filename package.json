@@ -14,7 +14,9 @@
     "tauri": "tauri",
     "tauri:impose": "tauri build --config src-tauri/tauri.impose.conf.json",
     "typecheck": "tsc -b",
-    "shoot": "node tools/shoot.mjs"
+    "shoot": "node tools/shoot.mjs",
+    "new:page": "node scripts/new-page.mjs",
+    "session:gc": "node tools/session-gc.mjs"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.4.4",

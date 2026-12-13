@@ -71,6 +71,20 @@ tools/               截图回归与断言脚本（shoot.mjs、verify-autostart.
 应用遵循一条硬约束：**不用 `transform: scale()` 或 `backdrop-filter` 缩放 UI**，缩放走 CSS `zoom`
 （Chromium 会按设备像素重排文本），字体落在整数设备像素上，避免发虚。
 
+## 开发者文档
+
+- [docs/README.md](docs/README.md)：文档索引与 30 秒上手
+- [docs/SKELETON.md](docs/SKELETON.md)：骨架地图、页面契约、布局/颜色令牌、组件与数据层规范
+- [docs/PAGE-RECIPE.md](docs/PAGE-RECIPE.md)：10 分钟新增页面 + 常见错误清单
+- [docs/NAVIGATION.md](docs/NAVIGATION.md)：侧栏排序、应用聚合与浮层路由
+- [docs/ICON.md](docs/ICON.md)：图标白名单与尺寸规范
+
+新增页面：
+
+```bash
+npm run new:page -- --path "/demo" --title "Demo" --icon Boxes --group 工具
+```
+
 ## License
 
 MIT

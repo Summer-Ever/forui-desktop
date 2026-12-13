@@ -1,38 +1,36 @@
 /**
- * 用途：LegionAuto 对 Rust 后端的调用封装 —— 每个函数一个 legion_* 命令，
- *       命令尚未接线时自动降级到 mock.ts 的内存实现（与 lib/startup-settings.ts 同一套降级策略）。
+ * 用途：LegionAuto 对 Rust 后端的调用封装 —— 16 个 legion_* 命令全部接原生实现
+ *       （src-tauri/src/legionauto/commands.rs），不做 mock 降级：非 Tauri 宿主
+ *       会直接报错，避免把模拟数据当成真实读数展示。
  * 何时可删：LegionAuto 页面整体下线时，与 src/apps/legion 一起删除。
  *
- * 命令契约（供 src-tauri 实现，参数名为 camelCase，Tauri 会自动映射到 Rust 的 snake_case 参数）：
+ * 命令契约（参数名 camelCase，Tauri 自动映射到 Rust snake_case 形参）：
  *
- *   legion_status()                              → LegionStatus
- *   legion_rules()                               → LegionRule[]
- *   legion_rule_save(rule)                       → LegionRule
- *   legion_rule_delete(id)                       → LegionResult
- *   legion_rule_set_enabled(id, enabled)         → LegionResult
- *   legion_rule_run(id)                          → LegionResult
- *   legion_pause_set(paused)                     → LegionResult
- *   legion_power_set(mode)                       → LegionResult
- *   legion_kbd_set(on, brightness)               → LegionResult
- *   legion_settings()                            → LegionSettings
- *   legion_settings_save(settings)               → LegionSettings
- *   legion_history_day(day)                      → { events, stats }
- *   legion_log_tail(lines)                       → LegionLogLine[]
- *   legion_history_prune(days)                   → LegionResult
- *   legion_tasks_register()                      → LegionResult
- *   legion_tasks_unregister()                    → LegionResult
+ *   legion_status()                    → LegionStatus
+ *   legion_rules()                      → LegionRule[]
+ *   legion_rule_save(rule)              → LegionResult
+ *   legion_rule_delete(id)              → LegionResult
+ *   legion_rule_set_enabled(id, on)     → LegionResult
+ *   legion_rule_run(id)                 → LegionResult
+ *   legion_pause_set(paused)            → LegionResult
+ *   legion_power_set(mode)              → LegionResult（能力不足时 ok:false + 原因）
+ *   legion_kbd_set(on, brightness)      → LegionResult（同上）
+ *   legion_settings()                   → LegionSettings
+ *   legion_settings_save(settings)      → LegionResult
+ *   legion_history_day(day)             → LegionEventRecord[]（按本地日过滤在 TS 侧做）
+ *   legion_log_tail(lines)              → LegionLogLine[]
+ *   legion_history_prune(days)          → LegionResult
+ *   legion_tasks_register()             → LegionResult
+ *   legion_tasks_unregister()           → LegionResult
  */
 
 import { invoke } from "@tauri-apps/api/core";
 
-import { log } from "@/lib/logs";
 import { isTauriHost } from "@/lib/tauri-host";
 
 import { dayKeyOf } from "./derive";
-import * as mock from "./mock";
 import type {
   LegionBackendSource,
-  LegionDayPayload,
   LegionEventRecord,
   LegionLogLine,
   LegionResult,
@@ -42,9 +40,12 @@ import type {
   PowerMode,
 } from "./types";
 
-/** 与 src/lib/startup-settings.ts 一致：Tauri「命令不存在」类拒绝。 */
-const COMMAND_MISSING_PATTERN =
-  /not found|not allowed|unknown command|no command|invalid command/i;
+let backendSource: LegionBackendSource = "unknown";
+
+/** 最近一次调用是否落在原生命令：页面用它在标题旁显示数据来源。 */
+export function legionBackendSource(): LegionBackendSource {
+  return backendSource;
+}
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -56,125 +57,86 @@ function errorText(error: unknown): string {
   }
 }
 
-let backendSource: LegionBackendSource = "unknown";
-const warned = new Set<string>();
-
-/** 最近一次调用落在原生命令还是本地模拟：页面用它在标题旁显示数据来源。 */
-export function legionBackendSource(): LegionBackendSource {
-  return backendSource;
-}
-
 /**
- * 按需调用：非 Tauri 环境或命令未接线时落到本地模拟层，并只在第一次记一条日志，
- * 避免轮询把日志刷满。
+ * 统一调用入口：只走原生。命令缺失/宿主不支持都是真错误——
+ * 页面据此显示错误态，而不是退回假数据。
  */
-async function call<T>(
-  command: string,
-  args: Record<string, unknown> | undefined,
-  fallback: () => Promise<T>,
-): Promise<T> {
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriHost()) {
-    backendSource = "mock";
-    return fallback();
+    throw new Error(`LegionAuto 需要 Tauri 宿主才能调用 ${command}（浏览器预览没有电源/电量接口）`);
   }
   try {
     const value = await invoke<T>(command, args);
     backendSource = "native";
     return value;
   } catch (error) {
-    if (COMMAND_MISSING_PATTERN.test(errorText(error))) {
-      backendSource = "mock";
-      if (!warned.has(command)) {
-        warned.add(command);
-        log("warn", "LegionAuto", `命令 ${command} 未就绪，已降级为本地模拟数据`);
-      }
-      return fallback();
-    }
-    throw error;
+    throw new Error(`${command} 调用失败：${errorText(error)}`);
   }
 }
 
 export function legionStatus(): Promise<LegionStatus> {
-  return call("legion_status", undefined, mock.mockStatus);
+  return call<LegionStatus>("legion_status");
 }
 
 export function legionRules(): Promise<LegionRule[]> {
-  return call("legion_rules", undefined, mock.mockRules);
+  return call<LegionRule[]>("legion_rules");
 }
 
-export function legionSaveRule(rule: LegionRule): Promise<LegionRule> {
-  return call("legion_rule_save", { rule }, () => mock.mockSaveRule(rule));
+export function legionSaveRule(rule: LegionRule): Promise<LegionResult> {
+  return call<LegionResult>("legion_rule_save", { rule });
 }
 
 export function legionDeleteRule(id: string): Promise<LegionResult> {
-  return call("legion_rule_delete", { id }, () => mock.mockDeleteRule(id));
+  return call<LegionResult>("legion_rule_delete", { id });
 }
 
 export function legionSetRuleEnabled(id: string, enabled: boolean): Promise<LegionResult> {
-  return call("legion_rule_set_enabled", { id, enabled }, () =>
-    mock.mockSetRuleEnabled(id, enabled),
-  );
+  return call<LegionResult>("legion_rule_set_enabled", { id, enabled });
 }
 
 export function legionRunRule(id: string): Promise<LegionResult> {
-  return call("legion_rule_run", { id }, () => mock.mockRunRule(id));
+  return call<LegionResult>("legion_rule_run", { id });
 }
 
 export function legionSetPaused(paused: boolean): Promise<LegionResult> {
-  return call("legion_pause_set", { paused }, () => mock.mockSetPaused(paused));
+  return call<LegionResult>("legion_pause_set", { paused });
 }
 
 export function legionSetPowerMode(mode: PowerMode): Promise<LegionResult> {
-  return call("legion_power_set", { mode }, () => mock.mockSetPowerMode(mode));
+  return call<LegionResult>("legion_power_set", { mode });
 }
 
 export function legionSetKbdLight(on: boolean, brightness: number): Promise<LegionResult> {
-  return call("legion_kbd_set", { on, brightness }, () =>
-    mock.mockSetKbdLight(on, brightness),
-  );
+  return call<LegionResult>("legion_kbd_set", { on, brightness });
 }
 
 export function legionSettings(): Promise<LegionSettings> {
-  return call("legion_settings", undefined, mock.mockSettings);
+  return call<LegionSettings>("legion_settings");
 }
 
-export function legionSaveSettings(settings: LegionSettings): Promise<LegionSettings> {
-  return call("legion_settings_save", { settings }, () =>
-    mock.mockSaveSettings(settings),
-  );
+export function legionSaveSettings(settings: LegionSettings): Promise<LegionResult> {
+  return call<LegionResult>("legion_settings_save", { settings });
 }
 
-export function legionHistoryDay(day: string): Promise<LegionDayPayload> {
-  return call("legion_history_day", { day }, () => mock.mockDay(day));
+/** 取全部事件；「按天」过滤与统计由 derive.ts 在本地时区完成。 */
+export function legionHistoryDay(day: string): Promise<LegionEventRecord[]> {
+  return call<LegionEventRecord[]>("legion_history_day", { day });
 }
 
 export function legionLogTail(lines: number): Promise<LegionLogLine[]> {
-  return call("legion_log_tail", { lines }, () => mock.mockLogTail(lines));
+  return call<LegionLogLine[]>("legion_log_tail", { lines });
 }
 
 export function legionPruneHistory(days: number): Promise<LegionResult> {
-  return call("legion_history_prune", { days }, () => mock.mockPruneHistory(days));
+  return call<LegionResult>("legion_history_prune", { days });
 }
 
 export function legionRegisterTasks(): Promise<LegionResult> {
-  return call("legion_tasks_register", undefined, mock.mockRegisterTasks);
+  return call<LegionResult>("legion_tasks_register");
 }
 
 export function legionUnregisterTasks(): Promise<LegionResult> {
-  return call("legion_tasks_unregister", undefined, mock.mockUnregisterTasks);
-}
-
-/**
- * 仅模拟层支持：原生模式下权限由 UAC/进程令牌决定，不存在「提权命令」。
- */
-export function legionElevate(): Promise<LegionResult> {
-  if (backendSource === "native") {
-    return Promise.resolve({
-      ok: false,
-      detail: "原生模式下权限由进程令牌决定，请以管理员身份重新启动应用",
-    });
-  }
-  return mock.mockSetElevated(true);
+  return call<LegionResult>("legion_tasks_unregister");
 }
 
 /** 事件记录里出现过的日期（本地时区），倒序；供历史页的日期选择。 */

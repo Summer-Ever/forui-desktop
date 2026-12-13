@@ -8,6 +8,7 @@
 
 import * as React from "react";
 
+import { hasOpenOverlay, useOverlayLayer } from "@/components/page-overlay";
 import { bridgeAvailable } from "./tauri-bridge";
 
 export interface HostDropOptions {
@@ -30,6 +31,13 @@ export function useHostDrop({ onPaths, onActiveChange }: HostDropOptions): void 
   const handlersRef = React.useRef({ onPaths, onActiveChange });
   handlersRef.current = { onPaths, onActiveChange };
 
+  // A page below an open overlay stays mounted (requirement 5/6), so it keeps
+  // its window-level drop subscription. Only the topmost layer may react: the
+  // base page forwards nothing while an overlay is mounted.
+  const layer = useOverlayLayer();
+  const layerRef = React.useRef(layer);
+  layerRef.current = layer;
+
   React.useEffect(() => {
     if (!bridgeAvailable()) return;
     let disposed = false;
@@ -40,6 +48,15 @@ export function useHostDrop({ onPaths, onActiveChange }: HostDropOptions): void 
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         const off = await getCurrentWebview().onDragDropEvent((event) => {
           const payload = event.payload as DragDropPayload;
+          const forwarded = !(layerRef.current === "base" && hasOpenOverlay());
+          // Diagnostic trail (read by the CDP round checks): base pages must
+          // report forwarded:false while an overlay owns the drop.
+          console.debug("[host-drop]", {
+            layer: layerRef.current,
+            type: payload.type,
+            forwarded,
+          });
+          if (!forwarded) return;
           if (payload.type === "drop") {
             handlersRef.current.onActiveChange?.(false);
             handlersRef.current.onPaths(payload.paths ?? []);

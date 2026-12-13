@@ -104,7 +104,8 @@ export const route = {
   path: "/tunneldeck/tunnels",
   title: "TunnelDeck",
   icon: "Boxes",
-  group: "应用",
+  group: "主导航",
+  app: "tunneldeck",
   order: 10,
   desc: "本地优先的 Cloudflare Tunnel 管理：状态、启动/停止、自启与批量操作。",
   status: "keep",
@@ -1087,3 +1088,5 @@ export default function TunnelDeckTunnelsPage() {
     </div>
   );
 }
+
+

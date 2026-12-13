@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { hashForRoute } from "@/lib/navigation";
-import type { PageGroup, PageMeta } from "@/lib/page-meta";
+import type { PageMeta } from "@/lib/page-meta";
 
 import {
   addDays,
@@ -502,13 +502,14 @@ function SummaryCard({ icon: Icon, label, value, hint }: SummaryCardProps) {
   );
 }
 
-const LEGION_GROUP = "应用" as unknown as PageGroup;
 
 export const route: PageMeta = {
   path: "/legion-history",
   title: "LegionAuto 事件",
   icon: "ScrollText",
-  group: LEGION_GROUP,
+  group: "主导航",
+  app: "legion",
+  parent: "/legion",
   order: 30,
   desc: "按天回放模式切换事件与运行日志",
   status: "core",
@@ -518,4 +519,7 @@ export const route: PageMeta = {
 export default function LegionHistoryRoute() {
   return <LegionHistoryPage />;
 }
+
+
+
 

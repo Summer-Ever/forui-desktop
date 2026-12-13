@@ -8,8 +8,10 @@ import {
   Monitor,
   Moon,
   ChevronDown,
+  GripVertical,
   PanelLeft,
   PanelLeftOpen,
+  RotateCcw,
   Rows3,
   Search,
   Sun,
@@ -39,13 +41,25 @@ import {
   routeFromHash,
   type AppRoute,
 } from "@/lib/navigation";
+import { PageOutlet } from "@/components/page-outlet";
 import {
+  appSections,
   DEFAULT_PAGE_PATH,
   findPage,
   PAGES,
   pageIcon,
-  pagesByGroup,
+  PAGE_GROUP_ORDER,
+  type PageApp,
+  type PageGroup,
 } from "@/lib/page-meta";
+import {
+  entryKey,
+  type NavEntry,
+  type NavOrder,
+  type NavPosition,
+} from "@/lib/nav-order";
+import { useAppExpansion } from "@/hooks/use-app-expansion";
+import { useNavOrder } from "@/hooks/use-nav-order";
 import { clearLogs, log } from "@/lib/logs";
 import { notify } from "@/lib/notify";
 import {
@@ -171,6 +185,24 @@ export function AppShell() {
     nonce: number;
   } | null>(null);
 
+  // Sidebar customization is split out of the shell: `useNavOrder` owns the
+  // persisted order, `useAppExpansion` owns the application rows' disclosure.
+  const {
+    order: navOrder,
+    move: moveNavEntry,
+    reset: resetNav,
+    isCustomized: navCustomized,
+  } = useNavOrder();
+  const { expanded: expandedApps, toggle: toggleApp } = useAppExpansion(route);
+  const resetNavOrder = React.useCallback(() => {
+    resetNav();
+    notify({
+      icon: <RotateCcw className="size-3.5" />,
+      title: "已恢复默认排序",
+      description: "侧边栏入口顺序已重置。",
+    });
+  }, [resetNav]);
+
   const compact = layoutWidth < COMPACT_LAYOUT_WIDTH;
   const pinnedExpanded = !compact && !pinnedCollapsed;
   const sidebarOpen = compact ? drawerOpen : pinnedExpanded;
@@ -198,6 +230,10 @@ export function AppShell() {
       window.location.hash = hashForRoute(next);
     }
   }, []);
+
+  // Opening an overlay must not remount the page underneath: key the canvas by
+  // the parent page while a sub-page is open.
+  const canvasKey = (findPage(route) ?? PAGES[0])?.parent ?? route;
 
   // A drawer never survives a resize back to the pinned layout.
   React.useEffect(() => {
@@ -343,6 +379,12 @@ export function AppShell() {
                 onToggleRailGroupLabels={() =>
                   setRailGroupLabels((labels) => !labels)
                 }
+                navOrder={navOrder}
+                navCustomized={navCustomized}
+                onMoveEntry={moveNavEntry}
+                onResetOrder={resetNavOrder}
+                expandedApps={expandedApps}
+                onToggleApp={toggleApp}
               />
             </div>
             {pinnedExpanded ? (
@@ -393,6 +435,12 @@ export function AppShell() {
                     onToggleRailGroupLabels={() =>
                       setRailGroupLabels((labels) => !labels)
                     }
+                    navOrder={navOrder}
+                    navCustomized={navCustomized}
+                    onMoveEntry={moveNavEntry}
+                    onResetOrder={resetNavOrder}
+                    expandedApps={expandedApps}
+                    onToggleApp={toggleApp}
                     onOpenCommand={() => {
                       setDrawerOpen(false);
                       setPaletteOpen(true);
@@ -413,7 +461,7 @@ export function AppShell() {
 
           <main className="content-container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[10px] bg-background">
             <motion.div
-              key={route}
+              key={canvasKey}
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.16, ease: "easeOut" }}
@@ -545,39 +593,14 @@ interface SidebarContentProps {
   /** Whether the rail still prints its group headings. */
   railGroupLabels: boolean;
   onToggleRailGroupLabels: () => void;
-}
-
-/**
- * Renders whichever page the registry says the current route belongs to.
- *
- * Routes are not hard-coded anywhere: `src/lib/page-meta.ts` collects every
- * `src/pages/*-page.tsx` that exports `route` + a default component, so pages
- * can be added or deleted without touching this file. The only per-page glue
- * here is the extra prop a page needs to talk back to the shell.
- */
-function PageOutlet({
-  route,
-  settingsFocus,
-  onNavigate,
-}: {
-  route: AppRoute;
-  settingsFocus: { key: SettingsFocusKey; nonce: number } | null;
-  onNavigate: (route: AppRoute) => void;
-}) {
-  const page = findPage(route) ?? PAGES[0];
-  if (!page) return null;
-  // The registry is deliberately prop-agnostic, so the shell widens the
-  // component type once and passes page-specific props by route.
-  const Page = page.component as React.ComponentType<
-    Record<string, unknown>
-  >;
-  if (page.path === "/overview") {
-    return <Page onNavigateToWorkspace={() => onNavigate("/workspace")} />;
-  }
-  if (page.path === "/settings") {
-    return <Page focus={settingsFocus} />;
-  }
-  return <Page />;
+  /** User-arranged order of the application rows and ordinary pages. */
+  navOrder: NavOrder;
+  /** The order deviates from the registry default (reset affordance). */
+  navCustomized: boolean;
+  onMoveEntry: (from: NavPosition, to: NavPosition) => void;
+  onResetOrder: () => void;
+  expandedApps: PageApp[];
+  onToggleApp: (app: PageApp) => void;
 }
 
 function SidebarContent({
@@ -590,6 +613,12 @@ function SidebarContent({
   rail,
   railGroupLabels,
   onToggleRailGroupLabels,
+  navOrder,
+  navCustomized,
+  onMoveEntry,
+  onResetOrder,
+  expandedApps,
+  onToggleApp,
 }: SidebarContentProps) {
   const { prefs, setThemeMode } = usePreferences();
   const ThemeIcon = THEME_ICONS[prefs.themeMode];
@@ -614,6 +643,87 @@ function SidebarContent({
       window.removeEventListener("resize", measure);
     };
   }, [samplesOpen, prefs.fontScale, prefs.density]);
+
+  // --- Navigation drag & drop -------------------------------------------
+  // The shell only translates pointer events into a `NavPosition`; ordering
+  // itself is `moveEntryAt` in `src/lib/nav-order.ts`.
+  const [dragging, setDragging] = React.useState<{
+    key: string;
+    from: NavPosition;
+  } | null>(null);
+  const [dropTarget, setDropTarget] = React.useState<NavPosition | null>(null);
+
+  const endDrag = React.useCallback(() => {
+    setDragging(null);
+    setDropTarget(null);
+  }, []);
+
+  const startDrag = (
+    event: React.DragEvent,
+    entry: NavEntry,
+    from: NavPosition,
+  ) => {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", entryKey(entry));
+    setDragging({ key: entryKey(entry), from });
+  };
+
+  /** Insertion slot under the pointer: the row's upper half means "before". */
+  const dropSlot = (
+    event: React.DragEvent,
+    group: PageGroup,
+    index: number,
+  ): NavPosition => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const after = event.clientY > rect.top + rect.height / 2;
+    return { group, index: after ? index + 1 : index };
+  };
+
+  const handleRowDragOver = (
+    event: React.DragEvent,
+    group: PageGroup,
+    index: number,
+  ) => {
+    if (!dragging) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    setDropTarget(dropSlot(event, group, index));
+  };
+
+  const handleRowDrop = (
+    event: React.DragEvent,
+    group: PageGroup,
+    index: number,
+  ) => {
+    if (!dragging) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onMoveEntry(dragging.from, dropSlot(event, group, index));
+    endDrag();
+  };
+
+  const handleGroupDragOver = (
+    event: React.DragEvent,
+    group: PageGroup,
+    length: number,
+  ) => {
+    if (!dragging) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropTarget({ group, index: length });
+  };
+
+  const handleGroupDrop = (
+    event: React.DragEvent,
+    group: PageGroup,
+    length: number,
+  ) => {
+    if (!dragging) return;
+    event.preventDefault();
+    onMoveEntry(dragging.from, { group, index: length });
+    endDrag();
+  };
 
   return (
     <>
@@ -697,24 +807,191 @@ function SidebarContent({
 
 
 
-      {/* Navigation: generated from the page registry, one section per
-          `group` with 12px between sections. 关于 is pulled out and pinned
-          below, so it never appears twice. */}
+      {/* Navigation: one ordered list per section. Applications and ordinary
+          pages share the list, so a row can be dragged into another section;
+          the order itself lives in `useNavOrder` (`src/lib/nav-order.ts`).
+          关于 is pulled out and pinned below, so it never appears twice. */}
       <div
         ref={navRef}
         className="min-h-0 flex-1 overflow-y-auto px-2 pb-1"
         data-sidebar-nav
         data-nav-overflow={navOverflows ? "true" : "false"}
+        data-nav-customized={navCustomized ? "true" : "false"}
       >
-        {pagesByGroup().map(({ group, pages }) => {
-          const visible = pages.filter((page) => page.path !== aboutPath);
-          if (visible.length === 0) return null;
-          // Only 示例 folds: sample pages would otherwise crowd the real nav.
-          // 主导航 / 工具 are plain labels — no chevron, not clickable.
-          const collapsible = group === "示例";
+        {PAGE_GROUP_ORDER.map((group) => {
+          const entries = (navOrder[group] ?? []).filter((entry) =>
+            entry.kind === "app"
+              ? Boolean(
+                  appSections().find((section) => section.app === entry.app),
+                )
+              : Boolean(findPage(entry.path)) && entry.path !== aboutPath,
+          );
+          // The rail shows application glyphs only: no labels, no children and
+          // no drop targets a 56 px column could make usable.
+          const visible = rail
+            ? entries.filter((entry) => entry.kind === "app")
+            : entries;
+          if (visible.length === 0 && rail) return null;
+
+          const collapsible = group === "示例" && !rail;
           const open = collapsible ? samplesOpen : true;
+
+          const groupHandlers = {
+            onDragOver: (event: React.DragEvent) => {
+              if (rail) return;
+              handleGroupDragOver(event, group, entries.length);
+            },
+            onDrop: (event: React.DragEvent) => {
+              if (rail) return;
+              handleGroupDrop(event, group, entries.length);
+            },
+          };
+
+          const rowDragProps = (entry: NavEntry, index: number) =>
+            rail
+              ? {}
+              : {
+                  draggable: true,
+                  onDragStart: (event: React.DragEvent) =>
+                    startDrag(event, entry, { group, index }),
+                  onDragEnd: endDrag,
+                  onDragOver: (event: React.DragEvent) =>
+                    handleRowDragOver(event, group, index),
+                  onDrop: (event: React.DragEvent) =>
+                    handleRowDrop(event, group, index),
+                };
+
+          const renderEntry = (entry: NavEntry, index: number) => {
+            const key = entryKey(entry);
+            const draggingRow = dragging?.key === key;
+            const dropBefore =
+              dropTarget?.group === group && dropTarget.index === index;
+            const dropAfter =
+              dropTarget?.group === group && dropTarget.index === index + 1;
+
+            if (entry.kind === "app") {
+              const section = appSections().find(
+                (item) => item.app === entry.app,
+              );
+              if (!section) return null;
+              const expanded = expandedApps.includes(section.app);
+              const active = findPage(route)?.app === section.app;
+              if (rail) {
+                return (
+                  <SidebarItem
+                    key={key}
+                    label={section.title}
+                    icon={section.icon}
+                    selected={active}
+                    onSelect={() => onNavigate(section.root.path)}
+                    rail
+                  />
+                );
+              }
+              return (
+                <div key={key} className="flex flex-col" data-nav-entry={key}>
+                  <div
+                    {...rowDragProps(entry, index)}
+                    data-nav-row
+                    data-nav-app={section.app}
+                    data-nav-index={index}
+                    data-nav-dragging={draggingRow ? "true" : undefined}
+                    className={cn(
+                      "group/nav relative rounded-md",
+                      draggingRow && "opacity-40",
+                    )}
+                  >
+                    {dropBefore ? <DropMarker side="before" /> : null}
+                    <SidebarItem
+                      label={section.title}
+                      icon={section.icon}
+                      selected={active}
+                      onSelect={() => onNavigate(section.root.path)}
+                      trailing
+                      disclosure={section.children.length > 0}
+                    />
+                    <GripVertical className="pointer-events-none absolute right-8 top-1/2 size-3 -translate-y-1/2 opacity-0 transition-opacity group-hover/nav:opacity-50" />
+                    {section.children.length > 0 ? (
+                      <button
+                        type="button"
+                        data-nav-app-toggle={section.app}
+                        aria-expanded={expanded}
+                        aria-label={`${expanded ? "收起" : "展开"}${section.title}子页面`}
+                        title={expanded ? "收起子页面" : "展开子页面"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onToggleApp(section.app);
+                        }}
+                        className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "size-3.5 transition-transform duration-150",
+                            !expanded && "-rotate-90",
+                          )}
+                        />
+                      </button>
+                    ) : null}
+                    {dropAfter ? <DropMarker side="after" /> : null}
+                  </div>
+                  {expanded ? (
+                    <div
+                      className="mt-0.5 flex flex-col gap-0.5 pl-3"
+                      data-nav-children={section.app}
+                    >
+                      {section.children.map((child) => (
+                        <SidebarItem
+                          key={child.path}
+                          label={child.title}
+                          icon={pageIcon(child.icon)}
+                          selected={child.path === route}
+                          onSelect={() => onNavigate(child.path)}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            }
+
+            const page = findPage(entry.path);
+            if (!page) return null;
+            if (rail) return null;
+            const active = page.path === route;
+            return (
+              <div
+                key={key}
+                {...rowDragProps(entry, index)}
+                data-nav-row
+                data-nav-entry={key}
+                data-nav-index={index}
+                data-nav-dragging={draggingRow ? "true" : undefined}
+                className={cn(
+                  "group/nav relative rounded-md",
+                  draggingRow && "opacity-40",
+                )}
+              >
+                {dropBefore ? <DropMarker side="before" /> : null}
+                <SidebarItem
+                  label={page.title}
+                  icon={pageIcon(page.icon)}
+                  selected={active}
+                  onSelect={() => onNavigate(page.path)}
+                  trailing
+                />
+                <GripVertical className="pointer-events-none absolute right-2 top-1/2 size-3 -translate-y-1/2 opacity-0 transition-opacity group-hover/nav:opacity-50" />
+                {dropAfter ? <DropMarker side="after" /> : null}
+              </div>
+            );
+          };
+
           return (
-            <div key={group} className="mb-2 last:mb-0" data-nav-group={group}>
+            <div
+              key={group}
+              className="mb-2 last:mb-0"
+              data-nav-group={group}
+              {...groupHandlers}
+            >
               {collapsible ? (
                 <button
                   type="button"
@@ -756,6 +1033,23 @@ function SidebarContent({
                   >
                     {group}
                   </span>
+                  {!rail && group === "主导航" && navCustomized ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={onResetOrder}
+                          aria-label="恢复默认排序"
+                          title="恢复默认排序"
+                          data-sidebar-reset-order
+                          className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          <RotateCcw className="size-4" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>恢复默认排序</TooltipContent>
+                    </Tooltip>
+                  ) : null}
                   {!rail && group === "主导航" ? (
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -765,7 +1059,10 @@ function SidebarContent({
                           aria-label="搜索"
                           title="搜索 · Ctrl K"
                           data-sidebar-search
-                          className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                          className={cn(
+                            "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            !navCustomized && "ml-auto",
+                          )}
                         >
                           <Search className="size-4" />
                         </button>
@@ -776,17 +1073,17 @@ function SidebarContent({
                 </div>
               )}
               {open ? (
-                <div className="flex flex-col gap-0.5">
-                  {visible.map((page) => (
-                    <SidebarItem
-                      key={page.path}
-                      label={page.title}
-                      icon={pageIcon(page.icon)}
-                      selected={page.path === route}
-                      onSelect={() => onNavigate(page.path)}
-                      rail={rail}
-                    />
-                  ))}
+                <div className="flex flex-col gap-0.5" data-nav-list={group}>
+                  {visible.length === 0 ? (
+                    <div
+                      data-nav-empty
+                      className="mx-2 my-1 rounded-md border border-dashed border-border px-3 py-2 text-center text-xs text-muted-foreground"
+                    >
+                      拖动页面到此处
+                    </div>
+                  ) : (
+                    visible.map(renderEntry)
+                  )}
                 </div>
               ) : null}
             </div>
@@ -968,6 +1265,20 @@ function SidebarIconButton({
   );
 }
 
+/** Insertion line shown while a sidebar row is dragged over a slot. */
+function DropMarker({ side }: { side: "before" | "after" }) {
+  return (
+    <span
+      aria-hidden
+      data-nav-drop={side}
+      className={cn(
+        "pointer-events-none absolute left-1 right-1 z-10 h-0.5 rounded-full bg-primary",
+        side === "before" ? "-top-[2px]" : "-bottom-[2px]",
+      )}
+    />
+  );
+}
+
 interface SidebarItemProps {
   label: string;
   icon: LucideIcon;
@@ -975,6 +1286,10 @@ interface SidebarItemProps {
   onSelect: () => void;
   /** Icon-only form: 36 px square, centred, label kept as tooltip + a11y name. */
   rail?: boolean;
+  /** Reserve right padding for the hover drag handle. */
+  trailing?: boolean;
+  /** Reserve extra right padding for a disclosure chevron. */
+  disclosure?: boolean;
 }
 
 function SidebarItem({
@@ -983,6 +1298,8 @@ function SidebarItem({
   selected,
   onSelect,
   rail = false,
+  trailing = false,
+  disclosure = false,
 }: SidebarItemProps) {
   return (
     <button
@@ -996,6 +1313,8 @@ function SidebarItem({
       data-selected={selected ? "true" : "false"}
       className={cn(
         "relative flex h-8 w-full items-center gap-2.5 rounded-md pl-3 pr-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        (trailing || disclosure) && "pr-7",
+        disclosure && "pr-12",
         rail && "h-9 w-9 justify-center gap-0 px-0",
         selected
           ? "bg-[var(--sidebar-item-active-bg)] font-medium text-[var(--sidebar-item-active-fg)]"

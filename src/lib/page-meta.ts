@@ -35,8 +35,15 @@ import pageModules from "@/lib/page-modules";
  */
 export type PageStatus = "core" | "keep" | "demo";
 
-/** Sidebar section. Groups render in this order, with 12px between them. */
-export type PageGroup = "主导航" | "工具" | "应用" | "示例";
+/**
+ * Sidebar section. Applications are no longer a section: they are rendered as
+ * one collapsible entry each at the top of 主导航 (see `appSections()`), with
+ * their sub-pages nested under the application entry.
+ */
+export type PageGroup = "主导航" | "工具" | "示例";
+
+/** The three suite applications that own a group of sub-pages. */
+export type PageApp = "tunneldeck" | "legion" | "assetvault";
 
 export interface PageMeta {
   /** Route slug, e.g. "/data-table" — stored without the leading `#`. */
@@ -57,6 +64,16 @@ export interface PageMeta {
    * edition's files, and `pagesForEdition()` filters the registry again.
    */
   edition?: "suite" | "impose";
+  /**
+   * Application that owns this page. App pages are rendered as a single
+   * expandable sidebar entry and do not appear in the normal group lists.
+   */
+  app?: PageApp;
+  /**
+   * Parent route for an application sub-page. Root app pages omit it; a child
+   * opens as an overlay on top of its parent (see `PageOverlay`).
+   */
+  parent?: string;
 }
 
 export interface PageModule {
@@ -64,7 +81,20 @@ export interface PageModule {
   default?: React.ComponentType<Record<string, never>>;
 }
 
-export const PAGE_GROUP_ORDER: PageGroup[] = ["主导航", "工具", "应用", "示例"];
+/** Groups still rendered as plain sections. Applications sit above them. */
+export const PAGE_GROUP_ORDER: PageGroup[] = ["主导航", "工具", "示例"];
+
+/** Application entries always start in this order at the top of 主导航. */
+export const APP_NAV_ORDER: PageApp[] = ["tunneldeck", "legion", "assetvault"];
+
+export const APP_NAV_META: Record<
+  PageApp,
+  { title: string; icon: LucideIcon; root: string }
+> = {
+  tunneldeck: { title: "TunnelDeck", icon: Boxes, root: "/tunneldeck/tunnels" },
+  legion: { title: "LegionAuto", icon: LayoutDashboard, root: "/legion" },
+  assetvault: { title: "素材库", icon: Boxes, root: "/assetvault" },
+};
 
 /** Explicit icon map: the glob cannot resolve dynamic lucide imports. */
 const ICONS: Record<string, LucideIcon> = {
@@ -164,10 +194,42 @@ export function findPage(path: string): RegisteredPage | undefined {
   return PAGES.find((page) => page.path === path);
 }
 
-/** Pages grouped for the sidebar; empty groups disappear on their own. */
+/**
+ * Application entries for the sidebar: root page plus its sub-pages in
+ * `order` order. Only applications that actually registered pages appear, so
+ * the Impose edition (which has no suite applications) stays empty.
+ */
+export interface AppSection {
+  app: PageApp;
+  title: string;
+  icon: LucideIcon;
+  root: RegisteredPage;
+  children: RegisteredPage[];
+}
+
+export function appSections(): AppSection[] {
+  return APP_NAV_ORDER.flatMap((app) => {
+    const meta = APP_NAV_META[app];
+    const root = PAGES.find((page) => page.app === app && !page.parent);
+    if (!root) return [];
+    const children = PAGES.filter(
+      (page) => page.app === app && page.parent === root.path,
+    ).sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+    return [{ app, title: meta.title, icon: meta.icon, root, children }];
+  });
+}
+
+/**
+ * Pages grouped for the sidebar; empty groups disappear on their own.
+ *
+ * Application roots and their children are excluded here — they are rendered
+ * by `appSections()` above the normal groups. 关于 is pinned by the shell.
+ */
 export function pagesByGroup(): { group: PageGroup; pages: RegisteredPage[] }[] {
   return PAGE_GROUP_ORDER.map((group) => ({
     group,
-    pages: PAGES.filter((page) => page.group === group),
+    pages: PAGES.filter(
+      (page) => !page.app && !page.parent && page.group === group,
+    ),
   })).filter((entry) => entry.pages.length > 0);
 }

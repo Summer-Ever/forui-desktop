@@ -3305,7 +3305,8 @@ export const route: import("@/lib/page-meta").PageMeta = {
   path: "/assetvault",
   title: "素材库",
   icon: "Boxes",
-  group: "应用",
+  group: "主导航",
+  app: "assetvault",
   order: 42,
   desc: "AssetVault：本地素材与产出资产管理（项目树 / 网格 / 检查器）",
   status: "demo",
@@ -3315,4 +3316,6 @@ export const route: import("@/lib/page-meta").PageMeta = {
 export default function AssetVaultBrowserRoute() {
   return <AssetVaultBrowserPage />;
 }
+
+
 

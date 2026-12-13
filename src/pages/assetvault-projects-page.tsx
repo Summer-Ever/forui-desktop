@@ -950,7 +950,9 @@ export const route: import("@/lib/page-meta").PageMeta = {
   path: "/assetvault-projects",
   title: "项目",
   icon: "FolderKanban",
-  group: "应用",
+  group: "主导航",
+  app: "assetvault",
+  parent: "/assetvault",
   order: 43,
   desc: "AssetVault：项目树、层级、封面与绑定文件夹",
   status: "demo",
@@ -960,3 +962,5 @@ export const route: import("@/lib/page-meta").PageMeta = {
 export default function AssetVaultProjectsRoute() {
   return <AssetVaultProjectsPage />;
 }
+
+

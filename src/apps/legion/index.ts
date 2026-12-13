@@ -1,6 +1,6 @@
 /**
  * 用途：LegionAuto 移植层的统一出口 —— 页面只从 "@/apps/legion" 导入，
- *       这样命令接线（api.ts）与模拟数据（mock.ts）的切换对页面不可见。
+ *       命令接线（api.ts）与数据组装（store.ts）的细节对页面不可见。
  * 何时可删：LegionAuto 页面整体下线时，与 src/apps/legion 一起删除。
  */
 
@@ -8,6 +8,7 @@ export type {
   ActionType,
   LegionAction,
   LegionBackendSource,
+  LegionCapabilities,
   LegionDayPayload,
   LegionDayStats,
   LegionEventKind,

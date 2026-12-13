@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import type { PageGroup, PageMeta } from "@/lib/page-meta";
+import type { PageMeta } from "@/lib/page-meta";
 
 import {
   ACTION_TYPE_OPTIONS,
@@ -695,13 +695,14 @@ function validateDraft(rule: LegionRule): string | null {
   return null;
 }
 
-const LEGION_GROUP = "应用" as unknown as PageGroup;
 
 export const route: PageMeta = {
   path: "/legion-rules",
   title: "LegionAuto 规则",
   icon: "ListChecks",
-  group: LEGION_GROUP,
+  group: "主导航",
+  app: "legion",
+  parent: "/legion",
   order: 20,
   desc: "触发条件 → 目标模式/命令 的规则增删改",
   status: "core",
@@ -711,4 +712,7 @@ export const route: PageMeta = {
 export default function LegionRulesRoute() {
   return <LegionRulesPage />;
 }
+
+
+
 

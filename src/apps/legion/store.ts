@@ -11,7 +11,7 @@ import * as React from "react";
 import { log } from "@/lib/logs";
 
 import * as api from "./api";
-import { dayKeyOf } from "./derive";
+import { computeDayStats, dayKeyOf } from "./derive";
 import type {
   LegionBackendSource,
   LegionDayStats,
@@ -129,7 +129,7 @@ export function refreshLegion(): Promise<void> {
         api.legionStatus(),
         api.legionRules(),
       ]);
-      const [dayPayload, logs] = await Promise.all([
+      const [events, logs] = await Promise.all([
         api.legionHistoryDay(snapshot.day),
         api.legionLogTail(Math.max(20, Math.min(settings.logLines, 500))),
       ]);
@@ -137,8 +137,8 @@ export function refreshLegion(): Promise<void> {
         settings,
         status,
         rules,
-        events: dayPayload.events,
-        stats: dayPayload.stats,
+        events,
+        stats: computeDayStats(events, snapshot.day),
         logs,
         loading: false,
         refreshing: false,
@@ -193,8 +193,18 @@ export function setLegionKbdLight(on: boolean, brightness: number): Promise<Legi
   return perform("kbd", () => api.legionSetKbdLight(on, brightness));
 }
 
+/**
+ * 提权不是命令能完成的事：原生模式下权限由进程令牌决定。
+ * 这里只给出可执行的做法，不假装已经重启/提权成功。
+ */
 export function setLegionElevated(): Promise<LegionResult> {
-  return perform("elevate", () => api.legionElevate());
+  const elevated = snapshot.status?.elevated === true;
+  const detail = elevated
+    ? "当前已是管理员身份运行"
+    : "当前不是管理员：请关闭 Forui Desktop，右键可执行文件选择「以管理员身份运行」后重试";
+  showLegionHint(detail, elevated ? "ok" : "warn");
+  log("info", "LegionAuto", detail);
+  return Promise.resolve({ ok: elevated, detail });
 }
 
 /** 乐观切换启用位：先改本地，失败再回滚。 */
@@ -222,24 +232,12 @@ export function runLegionRule(id: string): Promise<LegionResult> {
   return perform(`rule-run:${id}`, () => api.legionRunRule(id));
 }
 
-export async function saveLegionRule(rule: LegionRule): Promise<LegionResult> {
-  update({ pending: "rule-save" });
-  try {
-    const saved = await api.legionSaveRule(rule);
-    update({
-      rules: snapshot.rules.some((item) => item.id === saved.id)
-        ? snapshot.rules.map((item) => (item.id === saved.id ? saved : item))
-        : [...snapshot.rules, saved],
-    });
-    showLegionHint(`已保存规则「${saved.name}」`, "ok");
-    return { ok: true, detail: `已保存「${saved.name}」` };
-  } catch (error) {
-    const message = errorText(error);
-    showLegionHint(message, "error");
-    return { ok: false, detail: message };
-  } finally {
-    update({ pending: null });
-  }
+export function saveLegionRule(rule: LegionRule): Promise<LegionResult> {
+  const run = perform("rule-save", () => api.legionSaveRule(rule));
+  void run.then((result) => {
+    if (result.ok) showLegionHint(`已保存规则「${rule.name}」`, "ok");
+  });
+  return run;
 }
 
 export function deleteLegionRule(id: string): Promise<LegionResult> {
@@ -253,9 +251,14 @@ export async function patchLegionSettings(patch: Partial<LegionSettings>): Promi
   const previous = snapshot.settings;
   update({ settings: next, pending: "settings" });
   try {
-    const saved = await api.legionSaveSettings(next);
-    update({ settings: saved, pending: null });
-    return { ok: true, detail: "设置已保存" };
+    const result = await api.legionSaveSettings(next);
+    if (!result.ok) {
+      update({ settings: previous, pending: null });
+      showLegionHint(result.detail || "设置保存失败", "warn");
+      return result;
+    }
+    update({ settings: next, pending: null });
+    return { ok: true, detail: result.detail || "设置已保存" };
   } catch (error) {
     const message = errorText(error);
     update({ settings: previous, pending: null });
@@ -269,8 +272,8 @@ export async function setLegionDay(day: string): Promise<void> {
   if (day === snapshot.day && snapshot.stats) return;
   update({ day, events: [], stats: null, eventsLoading: true, error: null });
   try {
-    const payload = await api.legionHistoryDay(day);
-    update({ events: payload.events, stats: payload.stats, eventsLoading: false });
+    const events = await api.legionHistoryDay(day);
+    update({ events, stats: computeDayStats(events, day), eventsLoading: false });
   } catch (error) {
     const message = errorText(error);
     update({ eventsLoading: false, error: message });

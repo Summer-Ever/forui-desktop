@@ -164,7 +164,14 @@ function ScaledRoot({ children }: { children: React.ReactNode }) {
       className="ui-scale-root"
       style={{ zoom: scale, width, height } as React.CSSProperties}
     >
-      <DisplayMetricsProvider value={metrics}>{children}</DisplayMetricsProvider>
+      <DisplayMetricsProvider value={metrics}>
+        {children}
+        {/* Portal host for page overlays. It sits inside the zoomed subtree and
+            inside the metrics provider, so a `fixed inset-0` layer covers the
+            whole window in the shell's own coordinate space and still reads
+            the crisp type scale (see src/components/page-overlay.tsx). */}
+        <div id="page-overlay-host" />
+      </DisplayMetricsProvider>
     </div>
   );
 }

@@ -127,7 +127,9 @@ export const route = {
   path: "/tunneldeck/tunnel",
   title: "隧道详情",
   icon: "Layers",
-  group: "应用",
+  group: "主导航",
+  app: "tunneldeck",
+  parent: "/tunneldeck/tunnels",
   order: 11,
   desc: "单个隧道的运行状态、ingress 规则、凭据来源与 YAML 预览。",
   status: "keep",
@@ -1109,3 +1111,5 @@ export default function TunnelDeckDetailPage() {
     </div>
   );
 }
+
+

@@ -725,7 +725,7 @@ export const route: PageMeta = {
   path: "/impose-bind",
   title: "拼版 · 装订预览",
   icon: "ScrollText",
-  group: "应用",
+  group: "主导航",
   order: 43,
   desc: "3D 书本翻页，校验装订顺序与左/右开本朝向",
   status: "core",
@@ -735,3 +735,4 @@ export const route: PageMeta = {
 export default function ImposeBindRoute() {
   return <ImposeBindPage />;
 }
+

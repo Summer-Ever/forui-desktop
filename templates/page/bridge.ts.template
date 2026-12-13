@@ -1,0 +1,103 @@
+/**
+ * 数据桥模板 —— 复制到 `src/apps/<domain>/tauri-bridge.ts` 后按注释替换。
+ *
+ * 页面**只**调用本文件导出的函数，永远不要直接 import
+ * `@tauri-apps/api/core` 或调用 `invoke`（见 docs/SKELETON.md 第 5 节）。
+ *
+ * 四件事：
+ * 1. 命令名集中成常量，Rust 侧 `#[tauri::command]` 与之一一对应；
+ * 2. 参数/返回类型显式声明，必要时做类型收窄；
+ * 3. 非 Tauri 宿主（浏览器 / `vite dev`）返回 mock，让页面照样能跑；
+ * 4. 错误归一成 `Error`，页面只处理一种错误形状。
+ */
+import { invoke } from "@tauri-apps/api/core";
+
+import { isTauriHost } from "@/lib/tauri-host";
+
+/* ------------------------------------------------------------------ */
+/* 与 Rust 对齐的命令名                                                 */
+/* ------------------------------------------------------------------ */
+
+export const WIDGET_COMMANDS = {
+  list: "widget_list",
+  create: "widget_create",
+  remove: "widget_remove",
+} as const;
+
+/* ------------------------------------------------------------------ */
+/* 类型：字段与 Rust struct 逐项对应                                    */
+/* ------------------------------------------------------------------ */
+
+export interface Widget {
+  id: string;
+  name: string;
+  updatedAt: number;
+}
+
+export interface CreateWidgetArgs {
+  name: string;
+}
+
+/** 所有桥接函数的统一返回：`mocked` 让 UI 可以提示"演示数据"。 */
+export interface BridgeResult<T> {
+  data: T;
+  mocked: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* invoke 封装：本文件内唯一的桌面调用出口                              */
+/* ------------------------------------------------------------------ */
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "桌面命令执行失败";
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    // 归一错误：Rust 的字符串错误 / Error / 未知值都变成带命令名的 Error。
+    throw new Error(`${command}: ${messageOf(error)}`);
+  }
+}
+
+function bridgeAvailable(): boolean {
+  return isTauriHost();
+}
+
+/* ------------------------------------------------------------------ */
+/* 页面调用的能力函数                                                   */
+/* ------------------------------------------------------------------ */
+
+export async function listWidgets(): Promise<BridgeResult<Widget[]>> {
+  if (!bridgeAvailable()) {
+    // mock 分支只返回稳定、可预测的数据，不要加随机数（会让真机断言抖动）。
+    return {
+      data: [{ id: "demo-1", name: "演示条目", updatedAt: Date.now() }],
+      mocked: true,
+    };
+  }
+  const data = await call<Widget[]>(WIDGET_COMMANDS.list);
+  return { data, mocked: false };
+}
+
+export async function createWidget(
+  args: CreateWidgetArgs,
+): Promise<BridgeResult<Widget>> {
+  if (!bridgeAvailable()) {
+    return {
+      data: { id: `demo-${Date.now()}`, name: args.name, updatedAt: Date.now() },
+      mocked: true,
+    };
+  }
+  const data = await call<Widget>(WIDGET_COMMANDS.create, { name: args.name });
+  return { data, mocked: false };
+}
+
+export async function removeWidget(id: string): Promise<BridgeResult<boolean>> {
+  if (!bridgeAvailable()) return { data: true, mocked: true };
+  await call<void>(WIDGET_COMMANDS.remove, { id });
+  return { data: true, mocked: false };
+}

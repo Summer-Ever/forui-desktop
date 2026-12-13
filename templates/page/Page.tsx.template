@@ -1,0 +1,79 @@
+/**
+ * 最小页面模板 —— `npm run new:page` 会以本文件为蓝本生成 `src/pages/<slug>-page.tsx`。
+ *
+ * 阅读顺序：
+ * 1. `docs/PAGE-RECIPE.md`     —— 10 分钟新增一个页面的步骤
+ * 2. `docs/SKELETON.md`        —— 布局、组件、数据层、验证规范
+ * 3. `src/pages/overview-page.tsx` / `src/pages/states-page.tsx` —— 真实页面范例
+ *
+ * 注意：本仓库没有名为 `PageHeader` 的组件，页面头统一用
+ * `@/components/section-header` 的 `SectionHeader`（标题 + 描述 + 右侧操作区）。
+ */
+import { Boxes, Inbox } from "lucide-react";
+
+import { SectionHeader } from "@/components/section-header";
+import { Button } from "@/components/ui/button";
+import { Empty } from "@/components/ui/empty";
+import type { PageMeta } from "@/lib/page-meta";
+
+/**
+ * 页面契约：只要导出 `route` + 默认组件，文件就会被
+ * `src/lib/page-modules.ts` 的 glob 自动注册，**不要**去改路由表。
+ *
+ * - path：以 `/` 开头，全小写；hash 路由读取时会 toLowerCase
+ * - icon：必须是 `src/lib/page-meta.ts` 里 `ICONS` 映射登记的图标名
+ * - group：只能是 PAGE_GROUP_ORDER 里的 "主导航" | "工具" | "示例"
+ * - order：同组内升序；脚手架默认取同组顶层页最大 order + 10
+ * - status：core（产品页）| keep（保留的脚手架页）| demo（示例，可删）
+ * - app / parent：只有三个套件应用的子页才需要（见 docs/SKELETON.md）
+ */
+export const route: PageMeta = {
+  path: "/template",
+  title: "模板页",
+  icon: "Boxes",
+  group: "示例",
+  order: 95,
+  desc: "最小页面模板：页面头 + 工具栏 + 空态。",
+  status: "demo",
+};
+
+export default function TemplatePage() {
+  return (
+    /* `page-pad` 提供统一内边距；`h-full overflow-y-auto` 让内容区自己滚动，
+       不要把滚动条交给外层 main（否则页面头会跟着滚走）。 */
+    <div className="page-pad h-full overflow-y-auto">
+      {/* 页面头：标题 + 一行描述 + 右侧操作区。
+          SectionHeader 自带 pr-[116px] 和 data-tauri-drag-region，给窗口按钮让位。 */}
+      <SectionHeader
+        title={route.title}
+        subtitle={route.desc}
+        trailing={<Button size="sm">新建</Button>}
+      />
+
+      {/* 工具栏 / 筛选栏：和内容区之间用 mt-4，内部 gap-2，卡片式外观用 bg-card + shadow-sm。 */}
+      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 shadow-sm">
+        <Button size="sm" variant="outline">
+          筛选
+        </Button>
+        <Button size="sm" variant="ghost">
+          更多
+        </Button>
+        {/* 有数据后把这里换成 <DataTable ... />（见 docs/SKELETON.md 的组件片段）。 */}
+      </div>
+
+      {/* 空态：真实页面要区分 空 / 加载 / 错误 三态，门面与文案见 docs/SKELETON.md。 */}
+      <div className="mt-4">
+        <Empty
+          icon={<Inbox />}
+          title="还没有数据"
+          description="接入数据后，这里放列表、表格或卡片网格。"
+          action={
+            <Button size="sm" variant="outline">
+              了解更多
+            </Button>
+          }
+        />
+      </div>
+    </div>
+  );
+}

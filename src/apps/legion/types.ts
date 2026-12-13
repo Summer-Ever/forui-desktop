@@ -86,12 +86,37 @@ export interface LegionKeyboardLight {
   brightness: number;
 }
 
+/**
+ * 后端如实报告的能力清单（做不到的一律 false，UI 据此禁用按钮并显示原因）。
+ * 对应 src-tauri/src/legionauto/types.rs 的 LegionCapabilities。
+ */
+export interface LegionCapabilities {
+  /** 切换性能模式：需要管理员权限的厂商 WMI（SetSmartFanMode），当前未接入。 */
+  powerModeSet: boolean;
+  /** 键盘灯控制：需要厂商 KbdLightService，当前未接入。 */
+  kbdLight: boolean;
+  /** 风扇/温度读数：同样需要厂商 WMI，当前未接入。 */
+  fans: boolean;
+  /** 锁屏/解锁触发器：需要 WTS 会话通知，当前未接线。 */
+  sessionTriggers: boolean;
+  /** 计划任务注册（schtasks）。 */
+  scheduledTasks: boolean;
+  /** 厂商 WMI 是否可读（当前进程权限）。 */
+  wmi: boolean;
+  /** 能力受限的具体说明，直接显示在页面。 */
+  notes: string[];
+}
+
 export interface LegionStatus {
   /** null = 读取失败（源 wmi.js isAcOnline 返回 null）。 */
   acOnline: boolean | null;
   powerMode: PowerMode | null;
   /** 原始值 1/2/3/4（模式校准用）。 */
   powerModeRaw: number | null;
+  /** 模式读数来源：`lenovo-registry` / `windows-overlay` / `unknown`。 */
+  powerModeSource: string;
+  /** 模式读数的原始明细（注册表键值与厂商值），用于页面展示与排障。 */
+  powerModeDetail: string;
   /** 自动化是否被暂停（源 PAUSE_FILE 存在）。 */
   paused: boolean;
   /** 当前进程是否管理员（WMI 读写需要）。 */
@@ -106,6 +131,7 @@ export interface LegionStatus {
   foregroundProc: string;
   foregroundTitle: string;
   tasks: LegionTaskState[];
+  capabilities: LegionCapabilities;
   version: string;
   dataDir: string;
   /** 本次采样的 ISO 时间。 */

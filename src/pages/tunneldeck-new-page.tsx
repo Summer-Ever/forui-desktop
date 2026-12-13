@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { SectionHeader } from "@/components/section-header";
+import { useOverlayDirty } from "@/components/page-overlay";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -96,7 +97,9 @@ export const route = {
   path: "/tunneldeck/new",
   title: "新建隧道",
   icon: "ClipboardList",
-  group: "应用",
+  group: "主导航",
+  app: "tunneldeck",
+  parent: "/tunneldeck/tunnels",
   order: 12,
   desc: "分步创建或编辑 Cloudflare Tunnel：基本信息、ingress 规则、运行选项与 YAML 预览。",
   status: "keep",
@@ -151,6 +154,45 @@ export default function TunnelDeckWizardPage() {
     setCredentialsFile(editingTunnel.credentialsFile ?? "");
     setCatchAll(editingTunnel.catchAll ?? "");
   }, [editingTunnel]);
+
+  // 浮层守门：表单有未保存的改动时，点灰区/Esc 先确认（新建与编辑隧道都适用）。
+  const dirtyDraft = React.useMemo(() => {
+    if (submitting) return false;
+    const key = (item: TunnelRoute) =>
+      `${item.hostname.trim().toLowerCase()}|${item.service.trim()}|${(item.path ?? "").trim()}`;
+    if (!editingTunnel) {
+      return (
+        name.trim() !== "" ||
+        routes.length > 1 ||
+        routes.some(
+          (item) => item.hostname.trim() !== "" || (item.path ?? "").trim() !== "",
+        ) ||
+        uuid.trim() !== "" ||
+        credentialsFile.trim() !== "" ||
+        catchAll.trim() !== "" ||
+        touched.size > 0
+      );
+    }
+    return (
+      name.trim() !== editingTunnel.name.trim() ||
+      routes.map(key).join("~") !== editingTunnel.routes.map(key).join("~") ||
+      uuid.trim() !== (editingTunnel.uuid ?? "").trim() ||
+      credentialsFile.trim() !== (editingTunnel.credentialsFile ?? "").trim() ||
+      catchAll.trim() !== (editingTunnel.catchAll ?? "").trim() ||
+      autoStart !== editingTunnel.autoStart
+    );
+  }, [
+    autoStart,
+    catchAll,
+    credentialsFile,
+    editingTunnel,
+    name,
+    routes,
+    submitting,
+    touched,
+    uuid,
+  ]);
+  useOverlayDirty(dirtyDraft);
 
   const editing = editingTunnel !== null;
   const nameError = validateTunnelName(name);
@@ -805,3 +847,5 @@ export default function TunnelDeckWizardPage() {
     </div>
   );
 }
+
+

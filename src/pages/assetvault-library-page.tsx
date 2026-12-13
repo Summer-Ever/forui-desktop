@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 
 import { SectionHeader } from "@/components/section-header";
+import { useOverlayDirty } from "@/components/page-overlay";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -135,6 +136,9 @@ export function AssetVaultLibraryPage() {
   const rulesDirty =
     parsedRules.join("|") !== library.settings.ignoreRules.join("|");
   const rootDirty = rootDraft.trim() !== library.settings.root;
+
+  // 浮层守门：库根目录 / 忽略规则是草稿式编辑，未应用时点灰区先确认。
+  useOverlayDirty(rulesDirty || rootDirty);
 
   const status = ready ? assetVaultStore.indexStatus() : null;
 
@@ -845,7 +849,9 @@ export const route: import("@/lib/page-meta").PageMeta = {
   path: "/assetvault-settings",
   title: "库设置",
   icon: "Settings2",
-  group: "应用",
+  group: "主导航",
+  app: "assetvault",
+  parent: "/assetvault",
   order: 45,
   desc: "AssetVault：库根目录、忽略规则、索引状态与重建",
   status: "demo",
@@ -855,3 +861,5 @@ export const route: import("@/lib/page-meta").PageMeta = {
 export default function AssetVaultSettingsRoute() {
   return <AssetVaultLibraryPage />;
 }
+
+

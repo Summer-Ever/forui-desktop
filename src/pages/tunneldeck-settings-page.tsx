@@ -59,7 +59,9 @@ export const route = {
   path: "/tunneldeck/settings",
   title: "TunnelDeck 设置",
   icon: "Settings2",
-  group: "应用",
+  group: "主导航",
+  app: "tunneldeck",
+  parent: "/tunneldeck/tunnels",
   order: 14,
   desc: "cloudflared 路径与登录、自动重连、开机启动、托盘与日志缓冲。",
   status: "keep",
@@ -447,3 +449,5 @@ export default function TunnelDeckSettingsPage() {
     </div>
   );
 }
+
+
