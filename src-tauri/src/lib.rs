@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Theme, WebviewWindow};
 
 mod assetvault;
 mod install_location;
@@ -22,7 +22,7 @@ mod tunneldeck;
 // 窗口尺寸记忆也在本文件：状态文件 app_config_dir()/window-state.json（逻辑像素），
 // 启动时在 win.show() 之前恢复，Resized/Moved 事件 500ms 防抖写盘，最小化不写。
 //
-// 开机自启 + 静默启动设置（任务三）：自启项是 HKCU\...\Run 下值名 "Forui Desktop"，
+// 开机自启 + 静默启动设置（任务三）：自启项是 HKCU\...\Run 下值名 "Tenon"，
 // 静默开关持久化在 app_config_dir()/app-settings.json；命令为 settings_get /
 // settings_set_autostart / settings_set_silent。
 
@@ -387,8 +387,8 @@ fn schedule_window_state_save() {
 
 const AUTOSTART_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Run-value name is derived from `productName` so Forui Desktop and
-/// Forui Impose keep independent autostart entries.
+/// Run-value name is derived from `productName` so Tenon and
+/// Tenon Impose keep independent autostart entries.
 fn autostart_value_name(app: &AppHandle) -> String {
   app.package_info().name.clone()
 }
@@ -487,7 +487,7 @@ fn set_autostart_reg(app: &AppHandle, enabled: bool) -> Result<(), String> {
     }
     let exe = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
     let output = if enabled {
-      // 值数据形如 "D:\Forui Desktop\forui_tauri.exe" --autostart
+      // 值数据形如 "D:\Tenon\tenon.exe" --autostart
       let data = format!("\"{}\" --autostart", exe.display());
       std::process::Command::new("reg")
         .args([
@@ -550,6 +550,25 @@ fn settings_set_silent(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot
   })
 }
 
+/// 托盘图标按任务栏明暗切换：浅色任务栏用墨色，深色任务栏用纸色。
+/// 32px PNG 在 100%/150%/200% 缩放下由 Windows 托盘统一缩放。
+const TRAY_ICON_INK_PNG: &[u8] = include_bytes!("../icons/tray/tenon-tab-ink-32.png");
+const TRAY_ICON_PAPER_PNG: &[u8] = include_bytes!("../icons/tray/tenon-tab-paper-32.png");
+
+fn tray_icon_for_theme(theme: Theme) -> Option<tauri::image::Image<'static>> {
+  let bytes = match theme {
+    Theme::Dark => TRAY_ICON_PAPER_PNG,
+    _ => TRAY_ICON_INK_PNG,
+  };
+  match tauri::image::Image::from_bytes(bytes) {
+    Ok(icon) => Some(icon),
+    Err(err) => {
+      eprintln!("[forui] tray icon decode failed: {err}");
+      None
+    }
+  }
+}
+
 /// 托盘失败只打日志，绝不 panic（托盘不是启动的必要条件）。
 fn setup_tray(app: &tauri::App) {
   let open_item = match MenuItem::with_id(app, "tray-open", "打开主界面", true, None::<&str>) {
@@ -573,8 +592,13 @@ fn setup_tray(app: &tauri::App) {
       return;
     }
   };
-  let Some(icon) = app.default_window_icon().cloned() else {
-    eprintln!("[forui] tray icon skipped: default window icon is missing");
+  // 跟随窗口（系统）主题：深色任务栏配纸色图标，浅色任务栏配墨色图标。
+  let theme = app
+    .get_webview_window("main")
+    .and_then(|win| win.theme().ok())
+    .unwrap_or(Theme::Light);
+  let Some(icon) = tray_icon_for_theme(theme) else {
+    eprintln!("[forui] tray icon skipped: bundled tray PNG is missing");
     return;
   };
 
@@ -708,6 +732,17 @@ pub fn run() {
           // 只投递信号；几何在 500ms 后的写盘线程里采样（那时 is_maximized 已经稳定，
           // 不会像在事件回调里那样把最大化尺寸误记为“上次小窗尺寸”）。
           schedule_window_state_save();
+        }
+      }
+      tauri::WindowEvent::ThemeChanged(theme) => {
+        if window.label() == "main" {
+          if let Some(tray) = window.app_handle().tray_by_id("main-tray") {
+            if let Some(icon) = tray_icon_for_theme(*theme) {
+              if let Err(err) = tray.set_icon(Some(icon)) {
+                eprintln!("[forui] tray icon theme update failed: {err}");
+              }
+            }
+          }
         }
       }
       tauri::WindowEvent::CloseRequested { api, .. } => {
