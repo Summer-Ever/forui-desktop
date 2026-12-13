@@ -1,6 +1,6 @@
 [package]
 name = "forui_tauri"
-version = "1.0.1"
+version = "1.1.1"
 description = "Tenon 榫卯 — Tauri 2 + React desktop suite"
 authors = ["you"]
 license = ""
