@@ -193,7 +193,11 @@ export function AppShell() {
     reset: resetNav,
     isCustomized: navCustomized,
   } = useNavOrder();
-  const { expanded: expandedApps, toggle: toggleApp } = useAppExpansion(route);
+  const {
+    expandedApp,
+    toggle: toggleApp,
+    expand: expandApp,
+  } = useAppExpansion(route);
   const resetNavOrder = React.useCallback(() => {
     resetNav();
     notify({
@@ -383,8 +387,9 @@ export function AppShell() {
                 navCustomized={navCustomized}
                 onMoveEntry={moveNavEntry}
                 onResetOrder={resetNavOrder}
-                expandedApps={expandedApps}
+                expandedApp={expandedApp}
                 onToggleApp={toggleApp}
+                onExpandApp={expandApp}
               />
             </div>
             {pinnedExpanded ? (
@@ -439,8 +444,9 @@ export function AppShell() {
                     navCustomized={navCustomized}
                     onMoveEntry={moveNavEntry}
                     onResetOrder={resetNavOrder}
-                    expandedApps={expandedApps}
+                    expandedApp={expandedApp}
                     onToggleApp={toggleApp}
+                    onExpandApp={expandApp}
                     onOpenCommand={() => {
                       setDrawerOpen(false);
                       setPaletteOpen(true);
@@ -599,8 +605,11 @@ interface SidebarContentProps {
   navCustomized: boolean;
   onMoveEntry: (from: NavPosition, to: NavPosition) => void;
   onResetOrder: () => void;
-  expandedApps: PageApp[];
+  /** The one expanded application row; `null` closes every child list. */
+  expandedApp: PageApp | null;
   onToggleApp: (app: PageApp) => void;
+  /** Expands the row whose own click is about to navigate into the app. */
+  onExpandApp: (app: PageApp) => void;
 }
 
 function SidebarContent({
@@ -617,8 +626,9 @@ function SidebarContent({
   navCustomized,
   onMoveEntry,
   onResetOrder,
-  expandedApps,
+  expandedApp,
   onToggleApp,
+  onExpandApp,
 }: SidebarContentProps) {
   const { prefs, setThemeMode } = usePreferences();
   const ThemeIcon = THEME_ICONS[prefs.themeMode];
@@ -642,7 +652,7 @@ function SidebarContent({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [samplesOpen, prefs.fontScale, prefs.density]);
+  }, [samplesOpen, prefs.fontScale, prefs.density, expandedApp]);
 
   // --- Navigation reordering --------------------------------------------
   // Pointer-driven (not HTML5 DnD): a row can be pressed and dragged anywhere,
@@ -783,7 +793,7 @@ function SidebarContent({
                 (item) => item.app === entry.app,
               );
               if (!section) return null;
-              const expanded = expandedApps.includes(section.app);
+              const expanded = expandedApp === section.app;
               const active = findPage(route)?.app === section.app;
               if (rail) {
                 return (
@@ -815,7 +825,15 @@ function SidebarContent({
                       label={section.title}
                       icon={section.icon}
                       selected={active}
-                      onSelect={() => onNavigate(section.root.path)}
+                      onSelect={() => {
+                        // Clicking the application enters it and opens its
+                        // sub-pages; only one row is ever expanded, so the
+                        // previous application closes on the same click.
+                        if (section.children.length > 0) {
+                          onExpandApp(section.app);
+                        }
+                        onNavigate(section.root.path);
+                      }}
                       trailing
                       disclosure={section.children.length > 0}
                     />
@@ -843,20 +861,35 @@ function SidebarContent({
                     ) : null}
                     {dropAfter ? <DropMarker side="after" /> : null}
                   </div>
-                  {expanded ? (
+                  {/* Accordion body: always mounted so the row can animate its
+                      height, but a closed row is clipped to 0 px, faded out and
+                      removed from the a11y tree / tab order (`inert`). */}
+                  {section.children.length > 0 ? (
                     <div
-                      className="mt-0.5 flex flex-col gap-0.5 pl-3"
                       data-nav-children={section.app}
+                      data-expanded={expanded ? "true" : "false"}
+                      aria-hidden={!expanded}
+                      inert={!expanded}
+                      className={cn(
+                        "grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
+                        expanded
+                          ? "grid-rows-[1fr] opacity-100"
+                          : "grid-rows-[0fr] opacity-0",
+                      )}
                     >
-                      {section.children.map((child) => (
-                        <SidebarItem
-                          key={child.path}
-                          label={child.title}
-                          icon={pageIcon(child.icon)}
-                          selected={child.path === route}
-                          onSelect={() => onNavigate(child.path)}
-                        />
-                      ))}
+                      <div className="min-h-0 overflow-hidden">
+                        <div className="mt-0.5 flex flex-col gap-0.5 pb-0.5 pl-3">
+                          {section.children.map((child) => (
+                            <SidebarItem
+                              key={child.path}
+                              label={child.title}
+                              icon={pageIcon(child.icon)}
+                              selected={child.path === route}
+                              onSelect={() => onNavigate(child.path)}
+                            />
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   ) : null}
                 </div>
