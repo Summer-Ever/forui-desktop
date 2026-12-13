@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { useOverlayLayer } from "@/components/page-overlay";
 import { cn } from "@/lib/utils";
 
 interface SectionHeaderProps {
@@ -17,8 +18,14 @@ interface SectionHeaderProps {
  * This row doubles as the window's drag area (`data-tauri-drag-region`): Tauri
  * only starts a drag when the mousedown target is the element carrying the
  * attribute, so pressing the empty space of the row drags the window while the
- * title, subtitle and buttons stay fully interactive. `pr-[116px]` reserves the
- * top-right corner for the floating window buttons.
+ * title, subtitle and buttons stay fully interactive.
+ *
+ * The floating window buttons sit in the shell's 36 px chrome band *above* the
+ * page, never on the first content row, so a base page header reserves nothing
+ * on its right edge: the trailing cluster ends at the content edge. Only pages
+ * rendered inside a `PageOverlay` keep a narrow right padding, because the
+ * panel's own close button floats over that row — `pr-8` is that button's
+ * lane, not a placeholder for the window controls.
  */
 export function SectionHeader({
   title,
@@ -26,11 +33,13 @@ export function SectionHeader({
   trailing,
   className,
 }: SectionHeaderProps) {
+  const inOverlay = useOverlayLayer() === "overlay";
   return (
     <div
       data-tauri-drag-region
       className={cn(
-        "flex flex-wrap items-start gap-x-4 gap-y-3 pr-[116px]",
+        "flex flex-wrap items-start gap-x-4 gap-y-3",
+        inOverlay && "pr-8",
         className,
       )}
     >

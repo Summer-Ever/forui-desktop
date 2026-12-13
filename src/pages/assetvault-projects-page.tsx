@@ -519,7 +519,7 @@ export function AssetVaultProjectsPage() {
                     <Folder className="size-6 text-muted-foreground/70" />
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-56">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-display text-base font-semibold text-foreground">
                       {project.name}
@@ -530,16 +530,26 @@ export function AssetVaultProjectsPage() {
                     {project.isPinned ? (
                       <Badge variant="secondary">置顶</Badge>
                     ) : null}
-                    <Badge variant="outline" className="num">
-                      第 {projectDepth(library.projects, project.id) + 1} 层
-                    </Badge>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {project.description ?? "还没有项目描述。"}
-                  </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground">
+                  {/* Long-form text stays a paragraph; the short fields below
+                      live on one dot-separated line so the card never spends
+                      five rows on four one-word facts. An empty description is
+                      simply absent rather than a "还没有项目描述" row of its
+                      own. */}
+                  {project.description ? (
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {project.description}
+                    </p>
+                  ) : null}
+                  <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground">
+                    <span className="num">
+                      第 {projectDepth(library.projects, project.id) + 1} 层
+                    </span>
+                    <MetaDot />
                     <span className="num">{projectTotal} 项资产</span>
+                    <MetaDot />
                     <span className="num">{childProjects.length} 个子项目</span>
+                    <MetaDot />
                     {project.folderPath ? (
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -916,6 +926,18 @@ export function AssetVaultProjectsPage() {
         ) : null}
       </Sheet>
     </div>
+  );
+}
+
+/**
+ * 项目详情短元字段（层级 / 资产 / 子项目 / 绑定状态）之间的分隔圆点。
+ * 用真实字形而不是伪元素，换行时它跟着字段走，不会留下孤立的点。
+ */
+function MetaDot() {
+  return (
+    <span aria-hidden className="select-none text-muted-foreground/40">
+      ·
+    </span>
   );
 }
 
