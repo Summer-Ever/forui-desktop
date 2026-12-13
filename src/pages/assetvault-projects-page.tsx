@@ -771,12 +771,15 @@ export function AssetVaultProjectsPage() {
         </div>
       </div>
 
-      {/* 表单抽屉 */}
+      {/* 表单抽屉：Sheet 的面板是 absolute inset-y-0，必须由外层给出高度；
+          用 absolute inset-0 铺满页面（pointer-events-none 让抽屉以外的区域仍可点击）。 */}
       <Sheet
         open={form !== null}
         onOpenChange={(open) => {
           if (!open) setForm(null);
         }}
+        containerClassName="pointer-events-none absolute inset-0"
+        className="pointer-events-auto"
         width={360}
         title={form ? FORM_TITLE[form.mode] : "项目"}
         description={

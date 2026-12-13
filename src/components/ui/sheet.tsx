@@ -16,7 +16,9 @@ export interface SheetProps {
   /** Panel width in px; defaults to 320. */
   width?: number;
   className?: string;
-  /** Must wrap this component; the panel is absolutely positioned inside it. */
+  /** Must wrap this component; the panel is absolutely positioned inside it.
+   *  容器必须有确定高度（`absolute inset-0` / `h-full` 等）：抽屉是 `inset-y-0` 的绝对定位元素，
+   *  容器高度为 0 时抽屉会被 `overflow-hidden` 裁成 0 高，表现为“点了没反应”。 */
   containerClassName?: string;
 }
 
@@ -35,7 +37,11 @@ export function Sheet({
   React.useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onOpenChange(false);
+      if (event.key !== "Escape") return;
+      // 抽屉是叠在 PageOverlay 之上的最上层浮层：Esc 只关抽屉，
+      // 不再冒泡到 window 让宿主整页一起关掉（否则用户会直接掉出项目页）。
+      event.stopPropagation();
+      onOpenChange(false);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
