@@ -44,6 +44,12 @@ npm run tauri build    # release + NSIS 安装包
 
 静默安装：`Tenon_1.0.0_x64-setup.exe /S`，自选目录：`/S /D=D:\Tenon`。
 
+### 从旧版 Forui Desktop 升级
+
+旧安装器按旧 `productName` 记录卸载项，Tenon 安装包不会原地覆盖它，直接安装会同时留下两套程序。请先在「设置 → 应用」卸载 **Forui Desktop**，再安装 Tenon。
+
+两版共用同一个应用标识 `com.forui.tauri`，数据目录 `%APPDATA%\com.forui.tauri`（台账、素材库索引、窗口状态与偏好）不会随卸载删除，Tenon 首次启动会直接加载原库。
+
 ## 目录
 
 ```
