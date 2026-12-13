@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Forui Desktop",
+  "productName": "Tenon",
+  "mainBinaryName": "tenon",
   "version": "1.0.0",
   "identifier": "com.forui.tauri",
   "build": {
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Forui Desktop",
+        "title": "Tenon 榫卯",
         "width": 1280,
         "height": 820,
         "minWidth": 720,
@@ -53,7 +54,7 @@
         "template": "nsis/installer.nsi",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
-        "startMenuFolder": "Forui Desktop"
+        "startMenuFolder": "Tenon"
       }
     },
     "android": {

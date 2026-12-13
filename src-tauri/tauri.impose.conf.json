@@ -1,13 +1,13 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Forui Impose",
+  "productName": "Tenon Impose",
   "mainBinaryName": "forui-impose",
   "identifier": "com.forui.impose",
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "Forui Impose",
+        "title": "Tenon Impose 拼版",
         "width": 1280,
         "height": 820,
         "minWidth": 720,
@@ -29,10 +29,10 @@
   },
   "bundle": {
     "shortDescription": "拼版与装订预览",
-    "longDescription": "Forui Impose：把竖版漫画/小说拼到横版纸上，打印预览与装订顺序预览。",
+    "longDescription": "Tenon Impose：把竖版漫画/小说拼到横版纸上，打印预览与装订顺序预览。",
     "windows": {
       "nsis": {
-        "startMenuFolder": "Forui Impose"
+        "startMenuFolder": "Tenon Impose"
       }
     }
   }

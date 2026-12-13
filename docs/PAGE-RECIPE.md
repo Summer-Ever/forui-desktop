@@ -228,7 +228,7 @@ npm run dev          # 浏览器预览；或 npm run tauri dev
 - [ ] 刷新后仍能直达（hash 不丢）；
 - [ ] 1280×720 与 900×500 无横向滚动；
 - [ ] 控制台无 error；
-- [ ] 窗口标题显示 `Forui Desktop · <title>`（`useDocumentTitle` 的拼接顺序）。
+- [ ] 窗口标题显示 `Tenon 榫卯 · <title>`（`useDocumentTitle` 的拼接顺序）。
 
 真机 CDP（Tauri 窗口）：
 

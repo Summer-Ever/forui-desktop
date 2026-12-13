@@ -201,7 +201,7 @@ export function setLegionElevated(): Promise<LegionResult> {
   const elevated = snapshot.status?.elevated === true;
   const detail = elevated
     ? "当前已是管理员身份运行"
-    : "当前不是管理员：请关闭 Forui Desktop，右键可执行文件选择「以管理员身份运行」后重试";
+    : "当前不是管理员：请关闭 Tenon，右键可执行文件选择「以管理员身份运行」后重试";
   showLegionHint(detail, elevated ? "ok" : "warn");
   log("info", "LegionAuto", detail);
   return Promise.resolve({ ok: elevated, detail });

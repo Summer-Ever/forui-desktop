@@ -1,5 +1,5 @@
 param(
-  [string]$ProcessName = "forui_tauri",
+  [string]$ProcessName = "tenon",
   [string]$OutFile = "E:\WORK\forui_tauri\.captures\window.png",
   [int]$Flags = 2,
   # Optional: resize the window to this client size, in DIPs (96 dpi units).

@@ -2,8 +2,8 @@
 /**
  * Builds one web edition of the frontend.
  *
- *   node scripts/build-web.mjs suite    -> dist/        (Forui Desktop)
- *   node scripts/build-web.mjs impose   -> dist-impose/ (Forui Impose)
+ *   node scripts/build-web.mjs suite    -> dist/        (Tenon 榫卯)
+ *   node scripts/build-web.mjs impose   -> dist-impose/ (Tenon Impose 拼版)
  *
  * The edition is passed to Vite as `VITE_EDITION`; `vite.config.ts` uses it to
  * swap the page-module glob and `src/lib/edition.ts` bakes it into the bundle.

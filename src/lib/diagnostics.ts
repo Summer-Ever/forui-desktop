@@ -1,6 +1,7 @@
 import { getName, getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { APP_TITLE } from "@/lib/edition";
 import type { Preferences } from "@/lib/preferences";
 
 /** Everything the 关于 / 诊断 pages and the "复制诊断信息" action report. */
@@ -84,7 +85,7 @@ export async function collectDiagnostics(
 ): Promise<DiagnosticsSnapshot> {
   const crisp = (window as Window & { __crisp?: CrispBridge }).__crisp ?? {};
 
-  let product = "Forui Desktop";
+  let product = APP_TITLE;
   let version = "v1.0";
   let tauriVersion = "—";
   let windowSize = `${window.outerWidth}×${window.outerHeight}`;

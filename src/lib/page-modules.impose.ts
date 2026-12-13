@@ -1,7 +1,7 @@
 import type { PageModule } from "./page-meta";
 
 /**
- * Page modules for the Forui Impose build: the four imposition pages plus the
+ * Page modules for the Tenon Impose 拼版 build: the four imposition pages plus the
  * two shared shell pages (settings / about). Every suite app and demo page is
  * left out of the glob, so its code and copy never reach `dist-impose/`.
  *

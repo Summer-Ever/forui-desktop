@@ -291,7 +291,7 @@ export function SettingsPage({ focus = null }: SettingsPageProps) {
         {/* 外观与主题 */}
         <TileGroup
           label="外观与主题"
-          description="基于 Forui Neutral Desktop 主题系统"
+          description="基于 Tenon 主题系统"
         >
           <Tile
             id={SETTING_ROW_IDS.themeMode}
@@ -454,7 +454,7 @@ export function SettingsPage({ focus = null }: SettingsPageProps) {
             className={ringFor("autostart")}
             icon={<Power />}
             title="开机自启"
-            subtitle="登录 Windows 后自动启动 Forui Desktop"
+            subtitle="登录 Windows 后自动启动 Tenon"
             details={startupDetailsFor("autostart")}
             suffix={
               <Switch

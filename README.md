@@ -1,10 +1,10 @@
-# Forui Desktop
+# Tenon 榫卯
 
 Windows 桌面端骨架应用：**Tauri 2 + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui**。
 一个能直接作为产品起点的外壳——L 形无分割线布局、可收成图标栏的侧边栏、命令面板、主题与字体设置、
 窗口状态记忆、开机自启与静默启动，以及能装到非 C 盘的 NSIS 安装包。
 
-![Forui Desktop](docs/screenshot.png)
+![Tenon 榫卯](docs/screenshot.png)
 
 ## 功能
 
@@ -40,9 +40,9 @@ npm run build          # tsc -b && vite build
 npm run tauri build    # release + NSIS 安装包
 ```
 
-产物：`src-tauri/target/release/bundle/nsis/Forui Desktop_1.0.0_x64-setup.exe`
+产物：`src-tauri/target/release/bundle/nsis/Tenon_1.0.0_x64-setup.exe`
 
-静默安装：`Forui Desktop_1.0.0_x64-setup.exe /S`，自选目录：`/S /D=D:\Forui Desktop`。
+静默安装：`Tenon_1.0.0_x64-setup.exe /S`，自选目录：`/S /D=D:\Tenon`。
 
 ## 目录
 

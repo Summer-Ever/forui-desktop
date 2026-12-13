@@ -752,7 +752,7 @@ await capture({ name: "about-dark", width: 1280, height: 720, hash: "about", dar
     "当前发布周期进度",
     "已完成桌面端主题适配与核心导航骨架，剩余测试验证阶段。",
     "后台同步任务",
-    "Forui 设计规范已启用",
+    "Tenon 设计规范已启用",
     "最近动态",
     "点击条目可触发通知反馈",
     "Windows 横屏窗口初始化",
@@ -847,7 +847,7 @@ await capture({ name: "about-dark", width: 1280, height: 720, hash: "about", dar
   });
 
   // Nothing in the sidebar may elide: the brand, the subtitle and the user card
-  // stay complete (they wrap instead of showing `Forui D...`).
+  // stay complete (they wrap instead of showing `Tenon 榫...`).
   const labels = await page.evaluate(() => {
     const aside = document.querySelector("aside");
     const spans = [...(aside?.querySelectorAll("span") ?? [])];
@@ -862,7 +862,7 @@ await capture({ name: "about-dark", width: 1280, height: 720, hash: "about", dar
         whiteSpace: getComputedStyle(el).whiteSpace,
       };
     return {
-      brand: box(pick("Forui Desktop")),
+      brand: box(pick("Tenon 榫卯")),
       subtitle: box(pick("Windows Skeleton")),
       user: box(pick("Administrator")),
       session: box(pick("本地桌面会话")),

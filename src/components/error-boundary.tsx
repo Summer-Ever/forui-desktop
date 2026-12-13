@@ -60,7 +60,7 @@ export class ErrorBoundary extends React.Component<
   private handleCopy = async () => {
     const error = this.state.error;
     const text = [
-      "Forui Desktop — 页面错误",
+      "Tenon — 页面错误",
       `时间: ${new Date().toISOString()}`,
       `错误: ${error?.name ?? "Error"}: ${error?.message ?? "未知错误"}`,
       `UA: ${navigator.userAgent}`,

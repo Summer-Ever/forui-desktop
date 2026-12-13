@@ -156,7 +156,7 @@ export function OverviewPage({ onNavigateToWorkspace }: OverviewPageProps) {
             <CircleAlert className="mt-0.5 size-4 shrink-0 text-foreground/70" />
             <div className="flex min-w-0 flex-col gap-0.5">
               <span className="text-sm font-medium text-foreground">
-                Forui 设计规范已启用
+                Tenon 设计规范已启用
               </span>
               <span className="text-xs leading-relaxed text-muted-foreground">
                 所有页面均基于 context.theme

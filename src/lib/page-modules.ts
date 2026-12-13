@@ -1,10 +1,10 @@
 import type { PageModule } from "./page-meta";
 
 /**
- * Page modules for the Forui Desktop (suite) build.
+ * Page modules for the Tenon 榫卯 (suite) build.
  *
  * The impose pages live in the same folder but belong to the standalone
- * Forui Impose application. They are excluded from the glob (not merely
+ * Tenon Impose application. They are excluded from the glob (not merely
  * filtered at runtime) so their code never reaches `dist/`; the impose build
  * swaps this module for `page-modules.impose.ts` through a Vite alias.
  */

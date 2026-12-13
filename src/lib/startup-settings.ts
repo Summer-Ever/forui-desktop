@@ -19,7 +19,7 @@ import { isTauriHost } from "@/lib/tauri-host";
  * settings page keeps rendering and degrades to a per-row inline hint.
  */
 export interface StartupSettings {
-  /** Launch Forui Desktop after the user logs into Windows. */
+  /** Launch Tenon after the user logs into Windows. */
   autostart: boolean;
   /** Start without showing the main window; live in the tray instead. */
   silentStart: boolean;
