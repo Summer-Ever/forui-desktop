@@ -2,6 +2,7 @@ import { getName, getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { APP_TITLE } from "@/lib/edition";
+import { APP_VERSION } from "@/lib/navigation";
 import type { Preferences } from "@/lib/preferences";
 
 /** Everything the 关于 / 诊断 pages and the "复制诊断信息" action report. */
@@ -86,7 +87,8 @@ export async function collectDiagnostics(
   const crisp = (window as Window & { __crisp?: CrispBridge }).__crisp ?? {};
 
   let product = APP_TITLE;
-  let version = "v1.0";
+  // `package.json` version via Vite define — the browser preview fallback.
+  let version = APP_VERSION;
   let tauriVersion = "—";
   let windowSize = `${window.outerWidth}×${window.outerHeight}`;
 

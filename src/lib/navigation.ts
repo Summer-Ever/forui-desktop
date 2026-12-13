@@ -26,4 +26,13 @@ export function hashForRoute(route: AppRoute): string {
   return `#${route}`;
 }
 
-export const APP_VERSION = "v1.0";
+/**
+ * `v1.1.1` — the `version` field of `package.json`, injected at build time by
+ * `vite.config.ts` (`define.__APP_VERSION__`) and declared in
+ * `src/vite-env.d.ts`. Bumping `package.json` is enough to move every surface
+ * that shows the version; the fallback only appears outside a Vite build.
+ */
+export const APP_VERSION: string =
+  typeof __APP_VERSION__ === "string" && __APP_VERSION__
+    ? `v${__APP_VERSION__}`
+    : "v—";

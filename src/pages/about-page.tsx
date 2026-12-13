@@ -87,11 +87,11 @@ export function AboutPage() {
   };
 
   const handleCheckUpdate = () => {
-    log("info", "关于", `检查更新：当前 ${snapshot?.version ?? "v1.0"}`);
+    log("info", "关于", `检查更新：当前 ${snapshot?.version ?? APP_VERSION}`);
     notify({
       icon: <RefreshCw className="size-4" />,
       title: "已是最新版本",
-      description: `当前 ${snapshot?.version ?? "v1.0"}，暂无可用更新。`,
+      description: `当前 ${snapshot?.version ?? APP_VERSION}，暂无可用更新。`,
     });
   };
 
@@ -113,7 +113,7 @@ export function AboutPage() {
                 {APP_TITLE}
               </h2>
               <Badge variant="secondary" className="num">
-                {snapshot ? `v${snapshot.version.replace(/^v/, "")}` : "v1.0"}
+                {snapshot ? `v${snapshot.version.replace(/^v/, "")}` : APP_VERSION}
               </Badge>
             </div>
             <p className="text-sm leading-relaxed text-muted-foreground">
@@ -137,7 +137,7 @@ export function AboutPage() {
           <Tile
             icon={<Info />}
             title="版本"
-            subtitle="与侧栏、应用清单一致"
+            subtitle="package.json version，Vite define 注入"
             suffix={<span className="num text-sm">{APP_VERSION}</span>}
           />
           <Tile
