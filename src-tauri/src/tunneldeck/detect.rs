@@ -1,4 +1,8 @@
 //! cloudflared 探测：PATH / 常见位置 / 自定义路径，版本、证书与登录态。
+//!
+//! 进程计数不再是「tasklist 总数 - 内存里的进程数」：那样会把应用自己上次
+//! 启动、重启后丢了句柄的 cloudflared 误报成「外部进程」。现在交给
+//! [`super::managed`] 扫描命令行并分级（受管 / 遗留 / 第三方）。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -6,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use tauri::Manager;
 
+use super::managed;
 use super::store::{expand_env, DeckState, CREATE_NO_WINDOW};
 use super::types::{CloudflaredSource, CloudflaredStatus, LoginState};
 
@@ -13,9 +18,29 @@ use super::types::{CloudflaredSource, CloudflaredStatus, LoginState};
 pub const DETECT_TTL: Duration = Duration::from_secs(2);
 
 pub fn cached_status(app: &tauri::AppHandle, state: &mut DeckState) -> CloudflaredStatus {
+    cached_status_with(app, state, None)
+}
+
+/// 与 [`cached_status`] 相同，但允许调用方在**取 DECK 锁之前**先扫描好进程表。
+///
+/// PowerShell 扫描实测 0.3–2s；如果在持有 DECK 锁时扫描，`td_cleanup_leftovers`
+/// 与启停命令会被拖住，清理期间界面也会卡住。快照路径因此改为「先扫描、后加锁」。
+pub fn cached_status_with(
+    app: &tauri::AppHandle,
+    state: &mut DeckState,
+    hosts: Option<Vec<managed::HostProcess>>,
+) -> CloudflaredStatus {
+    cached_status_inner(app, state, hosts.as_deref())
+}
+
+fn cached_status_inner(
+    app: &tauri::AppHandle,
+    state: &mut DeckState,
+    hosts: Option<&[managed::HostProcess]>,
+) -> CloudflaredStatus {
     let now = Instant::now();
     if let Some((at, cached)) = &state.detect_cache {
-        if now.duration_since(*at) < DETECT_TTL {
+        if now.duration_since(*at) < DETECT_TTL && hosts.is_none() {
             return cached.clone();
         }
     }
@@ -32,16 +57,12 @@ pub fn cached_status(app: &tauri::AppHandle, state: &mut DeckState) -> Cloudflar
             let cert_exists = cert_path().map(|cert| cert.exists()).unwrap_or(false);
             status.cert_exists = cert_exists;
             status.login_state = login_state_for(cert_exists);
-            status.external_processes = if status.ready {
-                count_external_cloudflared().saturating_sub(state.processes.len() as u32)
-            } else {
-                0
-            };
+            fill_processes(&mut status, state, hosts);
             state.detect_cache = Some((now, status.clone()));
             return status;
         }
     }
-    let status = detect(app, &custom, state.processes.len() as u32);
+    let status = detect(app, &custom, state, hosts);
     state.detect_cache = Some((now, status.clone()));
     status
 }
@@ -56,7 +77,12 @@ fn login_state_for(cert_exists: bool) -> LoginState {
     }
 }
 
-pub fn detect(app: &tauri::AppHandle, custom: &str, owned: u32) -> CloudflaredStatus {
+pub fn detect(
+    app: &tauri::AppHandle,
+    custom: &str,
+    state: &mut DeckState,
+    hosts: Option<&[managed::HostProcess]>,
+) -> CloudflaredStatus {
     let (path, source) = resolve_cloudflared(app, custom);
     let mut status = CloudflaredStatus {
         path: path.as_ref().map(|p| p.to_string_lossy().to_string()),
@@ -66,6 +92,9 @@ pub fn detect(app: &tauri::AppHandle, custom: &str, owned: u32) -> CloudflaredSt
         cert_exists: false,
         login_state: LoginState::Unknown,
         external_processes: 0,
+        managed_processes: 0,
+        leftover_processes: 0,
+        processes: Vec::new(),
     };
     if let Some(exe) = &path {
         status.ready = true;
@@ -76,13 +105,43 @@ pub fn detect(app: &tauri::AppHandle, custom: &str, owned: u32) -> CloudflaredSt
     }
     // 证书存在 => 已登录；否则无法判定（cloudflared 也可能用 --token 运行）。
     status.login_state = login_state_for(status.cert_exists);
-    // 仅给前端展示用：tasklist 会连本应用拉起的子进程一起数，扣掉后再展示“外部进程”。
-    status.external_processes = if status.ready {
-        count_external_cloudflared().saturating_sub(owned)
-    } else {
-        0
-    };
+    fill_processes(&mut status, state, hosts);
     status
+}
+
+/// 扫描主机 cloudflared 进程并按归属分级；顺手用真实进程表自愈账本。
+///
+/// 扫描失败时保持全 0（「未知」），宁可少报也不误报。`hosts` 由调用方传入时
+/// 直接复用（快照路径在锁外先扫描），否则退回带缓存的 [`managed::scan_cached`]。
+fn fill_processes(
+    status: &mut CloudflaredStatus,
+    state: &mut DeckState,
+    hosts: Option<&[managed::HostProcess]>,
+) {
+    status.processes.clear();
+    status.managed_processes = 0;
+    status.leftover_processes = 0;
+    status.external_processes = 0;
+    if !status.ready {
+        return;
+    }
+    let hosts: Vec<managed::HostProcess> = match hosts {
+        Some(hosts) => hosts.to_vec(),
+        None => match managed::scan_cached() {
+            Some(hosts) => hosts,
+            None => return,
+        },
+    };
+    let detected = managed::classify(state, &hosts);
+    managed::prune(state, &hosts);
+    for process in &detected {
+        match process.class {
+            super::types::ProcessClass::Managed => status.managed_processes += 1,
+            super::types::ProcessClass::Leftover => status.leftover_processes += 1,
+            super::types::ProcessClass::External => status.external_processes += 1,
+        }
+    }
+    status.processes = detected;
 }
 
 fn resolve_cloudflared(
@@ -192,28 +251,4 @@ fn probe_version(exe: &Path) -> Option<String> {
         .filter(|line| !line.is_empty())
         .next_back()?;
     Some(line.to_string())
-}
-
-fn count_external_cloudflared() -> u32 {
-    let mut command = Command::new("tasklist");
-    command.args([
-        "/FI",
-        "IMAGENAME eq cloudflared.exe",
-        "/FO",
-        "CSV",
-        "/NH",
-    ]);
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let Ok(output) = command.output() else {
-        return 0;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .filter(|line| line.contains("cloudflared.exe"))
-        .count() as u32
 }

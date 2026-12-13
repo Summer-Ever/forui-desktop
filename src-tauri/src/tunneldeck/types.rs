@@ -215,6 +215,71 @@ impl Default for TunnelDeckSettings {
     }
 }
 
+/// 受管进程账本（`managed-processes.json`）的一条记录。
+///
+/// 应用重启后内存里的 `Child` 就没了，只能靠这份账本认出「这个 PID 是我上次
+/// 启动的 cloudflared」，从而标成「遗留」而不是吓人的「外部进程」。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRecord {
+    pub tunnel_id: String,
+    #[serde(default)]
+    pub tunnel_name: String,
+    pub pid: u32,
+    pub config_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+}
+
+/// 主机 cloudflared 进程的归属分级。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessClass {
+    /// 当前 TunnelDeck 会话启动并持有（正常）。
+    Managed,
+    /// TunnelDeck 上次运行遗留、当前会话没有句柄（可一键清理/接管）。
+    Leftover,
+    /// 真正的第三方 cloudflared（含 Windows 服务），TunnelDeck 不动它。
+    External,
+}
+
+/// 一个 cloudflared 进程的归属明细（`td_snapshot.cloudflared.processes`）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedProcess {
+    pub pid: u32,
+    pub class: ProcessClass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// 面向用户的判定依据（例如「TunnelDeck 上次运行遗留」）。
+    pub reason: String,
+}
+
+/// `td_cleanup_leftovers` 的执行结果。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupReport {
+    /// 真正被结束的 PID。
+    #[serde(default)]
+    pub terminated: Vec<u32>,
+    /// 未结束的 PID 及原因（第三方进程、已退出、结束失败等）。
+    #[serde(default)]
+    pub skipped: Vec<CleanupSkip>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSkip {
+    pub pid: u32,
+    pub reason: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudflaredStatus {
@@ -224,7 +289,17 @@ pub struct CloudflaredStatus {
     pub ready: bool,
     pub cert_exists: bool,
     pub login_state: LoginState,
+    /// 真正的第三方 cloudflared 进程数（不含 TunnelDeck 自己启动的）。
     pub external_processes: u32,
+    /// 当前 TunnelDeck 会话正在管理的进程数。
+    #[serde(default)]
+    pub managed_processes: u32,
+    /// TunnelDeck 上次运行遗留、可一键清理的进程数。
+    #[serde(default)]
+    pub leftover_processes: u32,
+    /// 每个 cloudflared 进程的归属分级明细。
+    #[serde(default)]
+    pub processes: Vec<DetectedProcess>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

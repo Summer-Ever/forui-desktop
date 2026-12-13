@@ -9,6 +9,7 @@ import * as React from "react";
 
 import { getBackend, type DeleteTunnelOptions } from "./backend";
 import type {
+  CleanupReport,
   CloudflaredStatus,
   ConfigYaml,
   ImportCandidate,
@@ -61,6 +62,9 @@ const INITIAL_STATE: TunnelDeckState = {
     certExists: false,
     loginState: "unknown",
     externalProcesses: 0,
+    managedProcesses: 0,
+    leftoverProcesses: 0,
+    processes: [],
   },
   logsFor: null,
   logs: [],
@@ -258,6 +262,28 @@ export const tunnelDeckActions = {
     const cloudflared = await getBackend().loginCloudflare();
     commit({ cloudflared });
     return cloudflared;
+  },
+
+  /**
+   * 结束 TunnelDeck 上次运行遗留的 cloudflared 进程。
+   * 清理后立刻刷新快照（横幅/计数/行状态），并重读正在查看的日志——
+   * 被结束的进程不会再写新行，但清理本身会改变日志尾部。
+   */
+  async cleanupLeftovers(pids: readonly number[]): Promise<CleanupReport> {
+    const report = await getBackend().cleanupLeftovers(pids);
+    await refresh();
+    const viewing = state.logsFor;
+    if (viewing) {
+      try {
+        const lines = await getBackend().readLog(viewing, LOG_FETCH_LIMIT);
+        if (state.logsFor === viewing) {
+          commit({ logs: lines, logsStatus: "ready", logsError: null });
+        }
+      } catch {
+        // 日志刷新失败不影响清理结果，下一页轮询会补上。
+      }
+    }
+    return report;
   },
 
   async loadLogs(id: string, silent = false): Promise<void> {

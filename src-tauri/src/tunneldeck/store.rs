@@ -11,7 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::types::{
-    CloudflaredStatus, TunnelDeckSettings, TunnelDraft, TunnelInfo, TunnelRunState, TunnelRoute,
+    CloudflaredStatus, ManagedRecord, TunnelDeckSettings, TunnelDraft, TunnelInfo,
+    TunnelRunState, TunnelRoute,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -41,6 +42,11 @@ impl DeckPaths {
 
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")
+    }
+
+    /// 受管 cloudflared 进程账本：应用重启后据此识别「我上次启动的进程」。
+    pub fn managed_file(&self) -> PathBuf {
+        self.root.join(super::managed::LEDGER_FILE)
     }
 
     pub fn tunnels_dir(&self) -> PathBuf {
@@ -78,9 +84,14 @@ impl DeckPaths {
 }
 
 /// 由 Rust 持有的 cloudflared 子进程；`Child` 用来 `try_wait` 判定存活。
+///
+/// 应用重启后接管旧进程时没有 `Child`（`child = None`），只能按
+/// `checked_at` 的节奏用 `tasklist` 探测存活，见 `commands::reconcile`。
 pub struct ManagedProcess {
     pub pid: u32,
-    pub child: Child,
+    pub child: Option<Child>,
+    /// 接管进程上次存活检查的时刻；持有 `Child` 时无意义。
+    pub checked_at: Instant,
 }
 
 /// 单条隧道的自动重连记账（只活在内存里，不落盘）。
@@ -106,6 +117,8 @@ pub struct DeckState {
     pub reconnects: HashMap<String, ReconnectBook>,
     pub loaded: bool,
     pub detect_cache: Option<(Instant, CloudflaredStatus)>,
+    /// 受管进程账本（`managed-processes.json` 的内存副本）。
+    pub ledger: Vec<ManagedRecord>,
 }
 
 impl DeckState {
@@ -119,6 +132,7 @@ impl DeckState {
             reconnects: HashMap::new(),
             loaded: false,
             detect_cache: None,
+            ledger: Vec::new(),
         }
     }
 }
@@ -150,6 +164,9 @@ pub fn ensure_loaded(state: &mut DeckState) -> Result<(), String> {
         state.settings = settings;
     }
     state.settings = clamp_settings(state.settings.clone());
+    // 账本只记录 PID 与配置，不在加载时判活：等第一次进程扫描再 prune，
+    // 避免启动阶段额外起 tasklist/PowerShell。
+    state.ledger = super::managed::load(&state.paths);
     state.loaded = true;
     Ok(())
 }

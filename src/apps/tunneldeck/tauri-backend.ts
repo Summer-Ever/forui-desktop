@@ -28,6 +28,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { TunnelDeckBackend, DeleteTunnelOptions } from "./backend";
 import type {
+  CleanupReport,
   CloudflaredStatus,
   ConfigYaml,
   ImportCandidate,
@@ -91,5 +92,7 @@ export function createTauriBackend(): TunnelDeckBackend {
         content,
         fileName: fileName ?? null,
       }),
+    cleanupLeftovers: (pids: readonly number[]) =>
+      invoke<CleanupReport>("td_cleanup_leftovers", { pids: [...pids] }),
   };
 }

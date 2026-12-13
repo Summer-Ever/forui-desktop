@@ -19,6 +19,8 @@ import {
   seedCloudflared,
 } from "./seed";
 import type {
+  CleanupReport,
+  CloudflaredProcess,
   CloudflaredStatus,
   ConfigYaml,
   ImportCandidate,
@@ -120,6 +122,48 @@ export function createMockBackend(): TunnelDeckBackend {
       version: path ? cloudflared.version ?? "2025.2.1" : null,
     };
     return { ...cloudflared };
+  }
+
+  /**
+   * mock 的清理：只结束分级为 leftover 的进程，第三方/当前会话管理的进程保留并
+   * 进 skipped。真实后端会重新扫描命令行校验，这里只能按 snapshot 的分级模拟。
+   */
+  function cleanupLeftovers(pids: readonly number[]): Promise<CleanupReport> {
+    const wanted = new Set(pids);
+    const terminated: number[] = [];
+    const skipped: CleanupReport["skipped"] = [];
+    const remaining: CloudflaredProcess[] = [];
+    for (const item of cloudflared.processes) {
+      if (!wanted.has(item.pid)) {
+        remaining.push(item);
+        continue;
+      }
+      if (item.class === "leftover") {
+        terminated.push(item.pid);
+        continue;
+      }
+      skipped.push({
+        pid: item.pid,
+        reason:
+          item.class === "managed"
+            ? "该进程由当前会话管理，请用「停止隧道」结束"
+            : "第三方 cloudflared 进程，TunnelDeck 不会结束它",
+      });
+      remaining.push(item);
+    }
+    for (const pid of wanted) {
+      if (!cloudflared.processes.some((item) => item.pid === pid)) {
+        skipped.push({ pid, reason: "进程已不存在" });
+      }
+    }
+    cloudflared = {
+      ...cloudflared,
+      processes: remaining,
+      managedProcesses: remaining.filter((item) => item.class === "managed").length,
+      leftoverProcesses: remaining.filter((item) => item.class === "leftover").length,
+      externalProcesses: remaining.filter((item) => item.class === "external").length,
+    };
+    return Promise.resolve({ terminated, skipped });
   }
 
   function persist(): void {
@@ -727,5 +771,6 @@ export function createMockBackend(): TunnelDeckBackend {
     exportLogs,
     readConfigYaml,
     exportConfig,
+    cleanupLeftovers,
   };
 }

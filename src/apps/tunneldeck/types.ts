@@ -152,6 +152,22 @@ export interface TunnelDeckSettings {
   confirmBeforeStop: boolean;
 }
 
+/** cloudflared 进程的归属分级：当前会话管理 / TunnelDeck 遗留 / 第三方。 */
+export type CloudflaredProcessClass = "managed" | "leftover" | "external";
+
+/** 一个 cloudflared 进程的归属明细（`snapshot.cloudflared.processes`）。 */
+export interface CloudflaredProcess {
+  pid: number;
+  class: CloudflaredProcessClass;
+  /** 能对上的隧道；第三方进程或旧版本遗留可能为 null。 */
+  tunnelId: string | null;
+  tunnelName: string | null;
+  configPath: string | null;
+  startedAt: string | null;
+  /** 判定依据，界面原样展示。 */
+  reason: string;
+}
+
 export interface CloudflaredStatus {
   path: string | null;
   version: string | null;
@@ -159,8 +175,20 @@ export interface CloudflaredStatus {
   ready: boolean;
   certExists: boolean;
   loginState: "logged-in" | "logged-out" | "unknown";
-  /** 不受 TunnelDeck 管理、但正在运行的 cloudflared 进程数。 */
+  /** 真正的第三方 cloudflared 进程数（不含 TunnelDeck 自己启动/接管的）。 */
   externalProcesses: number;
+  /** 当前 TunnelDeck 会话管理的进程数。 */
+  managedProcesses: number;
+  /** TunnelDeck 上次运行遗留、可一键清理的进程数。 */
+  leftoverProcesses: number;
+  /** 逐进程归属明细。 */
+  processes: CloudflaredProcess[];
+}
+
+/** `td_cleanup_leftovers` 的返回项：结束成功的 PID + 被跳过的原因。 */
+export interface CleanupReport {
+  terminated: number[];
+  skipped: { pid: number; reason: string }[];
 }
 
 export interface TunnelSnapshot {

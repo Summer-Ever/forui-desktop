@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   CircleAlert,
-  CircleCheck,
   Download,
   Info,
   Pencil,
@@ -46,6 +45,7 @@ import { copyText } from "@/apps/tunneldeck/format";
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
   RUN_STATE_LABEL,
+  type CloudflaredProcess,
   type TunnelInfo,
   type TunnelRunState,
 } from "@/apps/tunneldeck/types";
@@ -100,6 +100,16 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 路径比较口径：去引号、统一反斜杠、忽略大小写与末尾分隔符（只用于界面匹配）。 */
+function normalizedConfigPath(value: string): string {
+  return value
+    .trim()
+    .replace(/^"+|"+$/g, "")
+    .replace(/\//g, "\\")
+    .replace(/\\+$/, "")
+    .toLowerCase();
+}
+
 export const route = {
   path: "/tunneldeck/tunnels",
   title: "TunnelDeck",
@@ -131,12 +141,36 @@ export default function TunnelDeckTunnelsPage() {
   /** 待确认停止的隧道 id（confirm_before_stop=true 时才有值）。 */
   const [stopConfirm, setStopConfirm] = React.useState<string[] | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
+  /** 「结束遗留进程」确认卡是否展开。 */
+  const [cleanupConfirm, setCleanupConfirm] = React.useState(false);
+  const [cleaning, setCleaning] = React.useState(false);
   /** 「全部启动/全部停止」执行中，避免重复点击。 */
   const [bulkRunning, setBulkRunning] = React.useState<"start" | "stop" | null>(
     null,
   );
 
   const tunnels = deck.tunnels;
+
+  /** 上次运行遗留、可一键清理的 cloudflared（后端已按命令行分级）。 */
+  const leftoverProcesses = React.useMemo(
+    () => deck.cloudflared.processes.filter((item) => item.class === "leftover"),
+    [deck.cloudflared.processes],
+  );
+
+  /**
+   * 该隧道配置上正在跑的进程（当前会话管理或上次遗留）。启动前用它判断
+   * 「已在运行」——后端会接管已有进程，不会再叠加第二个。
+   */
+  function liveProcessFor(tunnel: TunnelInfo): CloudflaredProcess | undefined {
+    const key = normalizedConfigPath(tunnel.configPath);
+    return deck.cloudflared.processes.find(
+      (item) =>
+        item.class !== "external" &&
+        ((item.tunnelId != null && item.tunnelId === tunnel.id) ||
+          (item.configPath != null &&
+            normalizedConfigPath(item.configPath) === key)),
+    );
+  }
 
   // 删除确认里单条隧道的远端清理提示（Cloudflare 面板 + UUID）。
   const remoteTunnel = confirm
@@ -356,6 +390,44 @@ export default function TunnelDeckTunnelsPage() {
     return ids.map(
       (id) => tunnels.find((tunnel) => tunnel.id === id)?.name ?? id,
     );
+  }
+
+  /** 结束遗留进程：后端会重新校验分级，第三方进程只会进 skipped。 */
+  async function confirmCleanup(): Promise<void> {
+    const pids = leftoverProcesses.map((item) => item.pid);
+    setCleaning(true);
+    try {
+      const report = await tunnelDeckActions.cleanupLeftovers(pids);
+      setCleanupConfirm(false);
+      if (report.terminated.length > 0) {
+        notify({
+          title: `已结束 ${report.terminated.length} 个遗留进程`,
+          description:
+            report.skipped.length > 0
+              ? `跳过 ${report.skipped.length} 个：${report.skipped
+                  .map((item) => `PID ${item.pid} ${item.reason}`)
+                  .join("；")}`
+              : undefined,
+        });
+      } else {
+        notify({
+          title: "没有进程被结束",
+          description:
+            report.skipped
+              .map((item) => `PID ${item.pid} ${item.reason}`)
+              .join("；") || "进程可能已经退出",
+          destructive: true,
+        });
+      }
+    } catch (error) {
+      notify({
+        title: "结束遗留进程失败",
+        description: errorText(error),
+        destructive: true,
+      });
+    } finally {
+      setCleaning(false);
+    }
   }
 
   /**
@@ -640,9 +712,12 @@ export default function TunnelDeckTunnelsPage() {
                   requestStop([tunnel.id]);
                   return;
                 }
+                const live = liveProcessFor(tunnel);
                 void run(
                   tunnelDeckActions.toggle(tunnel.id),
-                  `已请求启动 ${tunnel.name}`,
+                  live
+                    ? `隧道已在运行（PID ${live.pid}），已接管，未重复启动`
+                    : `已请求启动 ${tunnel.name}`,
                 );
               }}
             >
@@ -846,12 +921,93 @@ export default function TunnelDeckTunnelsPage() {
         />
       )}
 
+      {leftoverProcesses.length > 0 ? (
+        <Alert
+          variant="warning"
+          title={`检测到 ${leftoverProcesses.length} 个 TunnelDeck 遗留 cloudflared 进程`}
+          description="它们是 TunnelDeck 上次运行启动的，应用重启后丢失了 PID 记录；同一份配置重复启动会叠加进程。结束它们不会影响当前会话正在管理的隧道。"
+          icon={<CircleAlert aria-hidden="true" />}
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={cleaning}
+              onClick={() => setCleanupConfirm(true)}
+            >
+              <Trash2 aria-hidden="true" />
+              结束这些进程
+            </Button>
+          }
+        />
+      ) : null}
+
+      {cleanupConfirm ? (
+        <Card className="border border-warning/40">
+          <div className="flex flex-col gap-3 p-4">
+            <div className="flex flex-col gap-1">
+              <span className="text-sm font-medium text-foreground">
+                结束 {leftoverProcesses.length} 个遗留 cloudflared 进程？
+              </span>
+              <span className="text-xs text-muted-foreground">
+                只结束下面这些分级为「TunnelDeck 遗留」的进程；第三方 cloudflared
+                与当前会话管理的隧道不会被动到。结束前先尝试优雅终止，失败才强制结束。
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 p-2.5">
+              {leftoverProcesses.map((item) => (
+                <div
+                  key={item.pid}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs"
+                >
+                  <span className="num font-medium text-foreground">
+                    PID {item.pid}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {item.tunnelName ?? "未知隧道"}
+                  </span>
+                  <code className="min-w-0 flex-1 truncate rounded bg-background px-1.5 py-0.5 text-2xs">
+                    {item.configPath ?? "—"}
+                  </code>
+                  <span className="num text-2xs text-muted-foreground">
+                    {item.startedAt
+                      ? new Date(item.startedAt).toLocaleString("zh-CN")
+                      : "启动时间未知"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={cleaning}
+                onClick={() => setCleanupConfirm(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={cleaning}
+                onClick={() => void confirmCleanup()}
+              >
+                <Trash2 aria-hidden="true" />
+                {cleaning ? "结束中…" : "结束这些进程"}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
       {deck.cloudflared.externalProcesses > 0 ? (
         <Alert
           variant="info"
-          title={`检测到 ${deck.cloudflared.externalProcesses} 个外部 cloudflared 进程`}
-          description="它们不受 TunnelDeck 管理；若启动时报端口或配置冲突，请先结束这些进程。"
-          icon={<CircleCheck aria-hidden="true" />}
+          title={`检测到 ${deck.cloudflared.externalProcesses} 个第三方 cloudflared 进程`}
+          description="它们不是 TunnelDeck 启动的（可能是 cloudflared service 或你手动运行的），TunnelDeck 不会结束它们；若启动时报端口或配置冲突，请手动处理。"
+          icon={<Info aria-hidden="true" />}
         />
       ) : null}
 

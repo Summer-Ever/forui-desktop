@@ -5,18 +5,21 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use tauri::AppHandle;
 
 use super::detect;
 use super::import;
 use super::logs;
+use super::managed;
 use super::process;
 use super::store::{self, ensure_loaded, DeckState};
 use super::types::{
-    CloudflaredStatus, ConfigYaml, DeleteTunnelOptions, ImportCandidate, ImportOptions,
-    ImportReport, ImportSelection, LogExportResult, RuntimeLogLine, TcpProbe, TunnelDeckSettings,
-    TunnelDraft, TunnelInfo, TunnelRunState, TunnelSnapshot,
+    CleanupReport, CleanupSkip, CloudflaredStatus, ConfigYaml, DeleteTunnelOptions,
+    ImportCandidate, ImportOptions, ImportReport, ImportSelection, LogExportResult, ManagedRecord,
+    ProcessClass, RuntimeLogLine, TcpProbe, TunnelDeckSettings, TunnelDraft, TunnelInfo,
+    TunnelRunState, TunnelSnapshot,
 };
 
 const READONLY_ERR: &str = "默认配置为只读，请在 cloudflared 目录中维护";
@@ -40,6 +43,8 @@ pub fn shutdown_all_processes() {
     for (_, entry) in processes {
         let _ = process::terminate(entry.pid);
     }
+    // 子进程都已结束，账本里不应再留下「存活」记录，否则下次启动会误判为遗留。
+    managed::clear(&mut state);
     if mark_tunnels_stopped(&mut state) {
         let _ = store::save_tunnels(&state);
     }
@@ -59,6 +64,7 @@ pub fn shutdown_all_processes_now() {
     for (_, entry) in processes {
         process::terminate_now(entry.pid);
     }
+    managed::clear(&mut state);
     if mark_tunnels_stopped(&mut state) {
         let _ = store::save_tunnels(&state);
     }
@@ -83,14 +89,18 @@ fn mark_tunnels_stopped(state: &mut DeckState) -> bool {
 // 快照
 // ---------------------------------------------------------------------------
 
-fn snapshot_impl(app: &AppHandle, state: &mut DeckState) -> Result<TunnelSnapshot, String> {
+fn snapshot_impl(
+    app: &AppHandle,
+    state: &mut DeckState,
+    hosts: Option<Vec<managed::HostProcess>>,
+) -> Result<TunnelSnapshot, String> {
     ensure_loaded(state)?;
     reconcile(state);
     refresh_remote_connections(state);
     refresh_credentials(state);
     let settings = store::clamp_settings(state.settings.clone());
     Ok(TunnelSnapshot {
-        cloudflared: detect::cached_status(app, state),
+        cloudflared: detect::cached_status_with(app, state, hosts),
         tunnels: state.tunnels.clone(),
         settings,
     })
@@ -107,6 +117,9 @@ fn refresh_credentials(state: &mut DeckState) {
 ///
 /// 每次检测到退出都会交给 [`super::runtime::note_exit`] 记账：用户主动停止的
 /// 隧道（`user_stopped`）不重连；其余在 `auto_reconnect=true` 时进入重连等待。
+///
+/// 应用重启后接管的进程没有 `Child`，这里按 [`managed::ADOPTED_CHECK_INTERVAL`]
+/// 用 tasklist 探测存活，避免每 250ms 起一个子进程。
 pub(crate) fn reconcile(state: &mut DeckState) {
     let ids: Vec<String> = state
         .processes
@@ -116,14 +129,26 @@ pub(crate) fn reconcile(state: &mut DeckState) {
     for id in ids {
         let mut exit: Option<Option<i32>> = None;
         if let Some(proc) = state.processes.get_mut(&id) {
-            match proc.child.try_wait() {
-                Ok(Some(status)) => exit = Some(status.code()),
-                Ok(None) => {}
-                Err(_) => exit = Some(None),
+            match proc.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => exit = Some(status.code()),
+                    Ok(None) => {}
+                    Err(_) => exit = Some(None),
+                },
+                None => {
+                    if proc.checked_at.elapsed() >= managed::ADOPTED_CHECK_INTERVAL {
+                        proc.checked_at = Instant::now();
+                        if !process::is_alive(proc.pid) {
+                            exit = Some(None);
+                        }
+                    }
+                }
             }
         }
         if let Some(code) = exit {
             state.processes.remove(&id);
+            // 进程没了，账本里的 PID 也不再是「受管」：清掉，避免下次启动误判。
+            managed::forget_tunnel(state, &id);
             if let Some(tunnel) = state.tunnels.iter_mut().find(|t| t.id == id) {
                 tunnel.state = TunnelRunState::Stopped;
                 tunnel.pid = None;
@@ -179,8 +204,11 @@ fn count_registered_connections(path: &Path) -> Option<usize> {
 #[tauri::command]
 pub async fn td_snapshot(app: AppHandle) -> Result<TunnelSnapshot, String> {
     run_blocking(move || {
+        // 进程扫描（PowerShell，实测 0.3–2s）放在 DECK 锁外：否则每 2s 一次的
+        // 快照会长期占着锁，清理与启停命令被拖慢；扫描一旦卡死，整个界面停摆。
+        let hosts = managed::scan_cached();
         let mut state = store::deck()?;
-        snapshot_impl(&app, &mut state)
+        snapshot_impl(&app, &mut state, hosts)
     })
     .await
 }
@@ -566,6 +594,115 @@ fn date_stamp() -> String {
 }
 
 // ---------------------------------------------------------------------------
+// 遗留进程清理
+// ---------------------------------------------------------------------------
+
+/// 结束指定的「TunnelDeck 遗留」cloudflared 进程。
+///
+/// 前端传上来的 PID 不能直接信：服务端重新扫描命令行并再次分级，只有
+/// `class=leftover` 的 PID 会被结束；当前会话管理的进程（应走「停止隧道」）
+/// 与第三方 cloudflared 一律跳过，并在报告里给出原因。
+#[tauri::command]
+pub async fn td_cleanup_leftovers(pids: Vec<u32>) -> Result<CleanupReport, String> {
+    run_blocking(move || {
+        // 分三段执行，**结束进程时不持有 DECK 锁**：taskkill 最多要等 6s，
+        // 持锁会让快照轮询与启停命令全部排队，界面表现为「清理卡死」。
+        let mut report = CleanupReport::default();
+        // 用最新进程表，避免拿 5s 缓存里的旧 PID 去结束一个已经被系统复用的 PID。
+        managed::invalidate_scan();
+        let Some(hosts) = managed::scan_host() else {
+            for pid in pids {
+                report.skipped.push(CleanupSkip {
+                    pid,
+                    reason: "无法读取本机进程命令行，未执行清理".to_string(),
+                });
+            }
+            return Ok(report);
+        };
+
+        // 第一段：短暂加锁，只做分级；确认哪些 PID 是「TunnelDeck 遗留」。
+        let mut targets: Vec<(u32, Option<String>)> = Vec::new();
+        {
+            let mut state = store::deck()?;
+            ensure_loaded(&mut state)?;
+            reconcile(&mut state);
+            let mut seen = std::collections::HashSet::new();
+            for &pid in &pids {
+                if !seen.insert(pid) {
+                    continue;
+                }
+                let Some(host) = hosts.iter().find(|host| host.pid == pid) else {
+                    report.skipped.push(CleanupSkip {
+                        pid,
+                        reason: "进程已不存在".to_string(),
+                    });
+                    continue;
+                };
+                let detected = managed::classify_one(&state, host);
+                if detected.class != ProcessClass::Leftover {
+                    let reason = if detected.class == ProcessClass::Managed {
+                        "该进程由当前 TunnelDeck 会话管理，请用「停止隧道」结束".to_string()
+                    } else {
+                        "第三方 cloudflared 进程，TunnelDeck 不会结束它，请手动处理".to_string()
+                    };
+                    report.skipped.push(CleanupSkip { pid, reason });
+                    continue;
+                }
+                targets.push((pid, leftover_log_path(&state, host)));
+            }
+        }
+
+        // 第二段：锁外逐 PID 结束（每个最多 6s，超时可重试）。
+        for (pid, log_path) in targets {
+            match process::terminate(pid) {
+                Ok(true) => {
+                    report.terminated.push(pid);
+                    // 清理结果也写进该隧道自己的运行日志，清理后「运行日志」页刷新即可看到。
+                    if let Some(path) = log_path {
+                        let _ = logs::append_line(
+                            std::path::Path::new(&path),
+                            logs::StreamKind::Stdout,
+                            &format!("已结束遗留 cloudflared 进程（PID {pid}）"),
+                        );
+                    }
+                    eprintln!("[forui] TunnelDeck 已结束遗留 cloudflared PID {pid}");
+                }
+                Ok(false) => report.skipped.push(CleanupSkip {
+                    pid,
+                    reason: "结束失败：进程仍在运行（可能需要管理员权限）".to_string(),
+                }),
+                Err(err) => report.skipped.push(CleanupSkip { pid, reason: err }),
+            }
+        }
+
+        // 第三段：再次短暂加锁，清账本与探测缓存。
+        if !report.terminated.is_empty() {
+            if let Ok(mut state) = store::deck() {
+                for pid in &report.terminated {
+                    managed::forget_pid(&mut state, *pid);
+                }
+                state.detect_cache = None;
+            }
+            // 被结束的进程仍可能出现在刚才的进程表里；清缓存，下次快照重新扫描。
+            managed::invalidate_scan();
+        }
+        Ok(report)
+    })
+    .await
+}
+
+/// 遗留进程对应的隧道日志路径：配置与某条隧道一致时，清理结果也写进它的运行日志。
+fn leftover_log_path(state: &store::DeckState, host: &managed::HostProcess) -> Option<String> {
+    let config = host.config_path.as_deref()?;
+    let key = managed::normalize_path(config);
+    state
+        .tunnels
+        .iter()
+        .find(|tunnel| managed::normalize_path(&tunnel.config_path) == key)
+        .map(|tunnel| tunnel.log_path.clone())
+}
+
+// ---------------------------------------------------------------------------
 // 启动挂载点
 // ---------------------------------------------------------------------------
 
@@ -599,11 +736,20 @@ pub(crate) fn start_impl(
         );
     }
     // 与 mock 语义一致：已在运行/启动中时幂等返回，不报错。
+    // 但要把「第二次启动被忽略」写进该隧道的日志，方便用户核对没有叠加进程。
     if matches!(
         state.tunnels[index].state,
         TunnelRunState::Running | TunnelRunState::Starting
     ) {
-        return Ok(state.tunnels[index].clone());
+        let info = state.tunnels[index].clone();
+        if let Some(pid) = info.pid {
+            let _ = logs::append_line(
+                Path::new(&info.log_path),
+                logs::StreamKind::Stdout,
+                &format!("启动请求已忽略：隧道已在运行（PID {pid}），未启动第二个进程"),
+            );
+        }
+        return Ok(info);
     }
     // 托管隧道才走到这里；凭据缺失时直接给可操作的错误，而不是让
     // cloudflared 起一个连不上的空进程。
@@ -615,6 +761,13 @@ pub(crate) fn start_impl(
         return Err(format!(
             "凭据文件不存在：{path}。请在「编辑隧道」中改为正确的 credentials JSON 路径，或重新导入配置"
         ));
+    }
+    // 启动去重：同一个 configPath 已经有 cloudflared 在跑时不再叠加第二个进程。
+    // 受管/遗留/同配置的进程一律接管（复用 PID，child=None 走存活探测），
+    // 这同时修掉了「应用重启后重复点启动 → 一串孤儿进程」的根因。
+    let config_key = state.tunnels[index].config_path.clone();
+    if let Some(host) = managed::find_reusable(state, &config_key) {
+        return Ok(adopt_running(state, index, host.pid, host.started_at));
     }
     let status = detect::cached_status(app, state);
     let Some(exe) = status
@@ -649,7 +802,8 @@ pub(crate) fn start_impl(
                 id.to_string(),
                 super::store::ManagedProcess {
                     pid: spawned_pid,
-                    child: spawned.child,
+                    child: Some(spawned.child),
+                    checked_at: Instant::now(),
                 },
             );
             let tunnel = &mut state.tunnels[index];
@@ -658,6 +812,17 @@ pub(crate) fn start_impl(
             tunnel.state = TunnelRunState::Running;
             tunnel.remote_connections = 0;
             let tunnel = tunnel.clone();
+            // 落账本：应用重启后据此认出「这是我上次启动的进程」。
+            managed::record(
+                state,
+                ManagedRecord {
+                    tunnel_id: id.to_string(),
+                    tunnel_name: tunnel.name.clone(),
+                    pid: spawned_pid,
+                    config_path: config.to_string_lossy().into_owned(),
+                    started_at: tunnel.started_at.clone(),
+                },
+            );
             store::save_tunnels(state)?;
             Ok(tunnel)
         }
@@ -668,6 +833,50 @@ pub(crate) fn start_impl(
             Err(err)
         }
     }
+}
+
+/// 接管一个已经在跑的 cloudflared（应用重启后的遗留进程或同配置的旧进程）。
+///
+/// 不重新 spawn：复用 PID、写账本、记一条日志，界面看到的是「运行中」。
+fn adopt_running(
+    state: &mut DeckState,
+    index: usize,
+    pid: u32,
+    started_at: Option<String>,
+) -> TunnelInfo {
+    let log_path = PathBuf::from(&state.tunnels[index].log_path);
+    let started = started_at.unwrap_or_else(store::iso_now);
+    let tunnel = &mut state.tunnels[index];
+    tunnel.state = TunnelRunState::Running;
+    tunnel.pid = Some(pid);
+    tunnel.started_at = Some(started.clone());
+    tunnel.last_error = None;
+    let info = tunnel.clone();
+    state.processes.insert(
+        info.id.clone(),
+        super::store::ManagedProcess {
+            pid,
+            child: None,
+            checked_at: Instant::now(),
+        },
+    );
+    managed::record(
+        state,
+        ManagedRecord {
+            tunnel_id: info.id.clone(),
+            tunnel_name: info.name.clone(),
+            pid,
+            config_path: info.config_path.clone(),
+            started_at: Some(started),
+        },
+    );
+    let _ = logs::append_line(
+        &log_path,
+        logs::StreamKind::Stdout,
+        &format!("隧道已在运行（PID {pid}），已接管该进程，未重复启动"),
+    );
+    let _ = store::save_tunnels(state);
+    info
 }
 
 fn stop_impl(state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
@@ -689,11 +898,13 @@ fn stop_impl(state: &mut DeckState, id: &str) -> Result<TunnelInfo, String> {
         tunnel.started_at = None;
         tunnel.remote_connections = 0;
         let tunnel = tunnel.clone();
+        managed::forget_tunnel(state, id);
         store::save_tunnels(state)?;
         return Ok(tunnel);
     };
     state.tunnels[index].state = TunnelRunState::Stopping;
     state.processes.remove(id);
+    managed::forget_tunnel(state, id);
     let gone = process::terminate(pid)?;
     let tunnel = &mut state.tunnels[index];
     tunnel.pid = None;
@@ -803,6 +1014,8 @@ fn update_impl(
         }
         state.processes.remove(id);
     }
+    // 配置/名称可能变化，旧账本记录（configPath + PID）不再可信。
+    managed::forget_tunnel(state, id);
     let mut tunnel = state.tunnels[index].clone();
     tunnel.name = name;
     tunnel.routes = routes;
@@ -849,6 +1062,7 @@ fn delete_impl(
         let _ = process::terminate(pid);
     }
     state.processes.remove(id);
+    managed::forget_tunnel(state, id);
     if reference_import {
         state.tunnels.remove(index);
         store::save_tunnels(state)?;

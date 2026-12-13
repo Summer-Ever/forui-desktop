@@ -244,8 +244,26 @@ export default function TunnelDeckSettingsPage() {
               </span>
             </div>
             <div className="flex items-center justify-between gap-3 text-sm">
-              <span className="text-muted-foreground">外部 cloudflared 进程</span>
-              <span className="num text-foreground">
+              <span className="text-muted-foreground">托管中的 cloudflared</span>
+              <span className="num text-foreground" title="当前会话启动或接管的进程">
+                {deck.cloudflared.managedProcesses}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="text-muted-foreground">遗留进程（可清理）</span>
+              <span
+                className="num text-foreground"
+                title="TunnelDeck 上次运行启动、应用重启后丢失句柄的进程"
+              >
+                {deck.cloudflared.leftoverProcesses}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="text-muted-foreground">第三方 cloudflared</span>
+              <span
+                className="num text-foreground"
+                title="不是 TunnelDeck 启动的进程，TunnelDeck 不会结束它们"
+              >
                 {deck.cloudflared.externalProcesses}
               </span>
             </div>

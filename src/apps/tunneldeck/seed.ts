@@ -119,5 +119,19 @@ export function seedCloudflared(): CloudflaredStatus {
     certExists: true,
     loginState: "logged-in",
     externalProcesses: 1,
+    managedProcesses: 0,
+    leftoverProcesses: 0,
+    // mock 里放一个第三方进程，方便在没有真实 cloudflared 的浏览器里看到分级文案。
+    processes: [
+      {
+        pid: 4242,
+        class: "external",
+        tunnelId: null,
+        tunnelName: null,
+        configPath: "%USERPROFILE%\\.cloudflared\\config.yml",
+        startedAt: new Date().toISOString(),
+        reason: "第三方 cloudflared，不是 TunnelDeck 启动的",
+      },
+    ],
   };
 }

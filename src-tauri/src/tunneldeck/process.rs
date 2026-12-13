@@ -1,6 +1,6 @@
 //! cloudflared 子进程生命周期：启动、重定向、停止。
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -8,6 +8,48 @@ use std::time::{Duration, Instant};
 
 use super::logs::{append_line, StreamKind};
 use super::store::CREATE_NO_WINDOW;
+
+/// 运行一个短命命令并读取 stdout，**带硬超时**。
+///
+/// `taskkill` / `tasklist` / PowerShell 这类系统工具在进程状态异常时可能
+/// 长时间不返回；调用方（快照、清理、存活探测）都在 UI 路径上，绝不能被
+/// 一个卡死的子进程无限阻塞。超时后杀掉子进程并返回 `None`。
+pub fn run_capture(mut command: Command, timeout: Duration) -> Option<String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    eprintln!(
+                        "[forui] tunneldeck: 外部命令超时（{}ms），已终止",
+                        timeout.as_millis()
+                    );
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut text = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_string(&mut text).ok()?;
+    }
+    Some(text)
+}
 
 pub struct Spawned {
     pub pid: u32,
@@ -119,6 +161,8 @@ pub fn terminate(pid: u32) -> Result<bool, String> {
     Ok(wait_gone(pid, Duration::from_secs(3)))
 }
 
+const TASKKILL_TIMEOUT: Duration = Duration::from_secs(4);
+
 fn kill(pid: u32, force: bool) -> Result<(), String> {
     let mut command = Command::new("taskkill");
     if force {
@@ -126,16 +170,10 @@ fn kill(pid: u32, force: bool) -> Result<(), String> {
     } else {
         command.args(["/T", "/PID", &pid.to_string()]);
     }
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+    match run_capture(command, TASKKILL_TIMEOUT) {
+        Some(_) => Ok(()),
+        None => Err(format!("taskkill 调用超时或失败（pid={pid}）")),
     }
-    command
-        .status()
-        .map(|_| ())
-        .map_err(|err| format!("taskkill 调用失败: {err}"))
 }
 
 pub fn is_alive(pid: u32) -> bool {
@@ -144,18 +182,9 @@ pub fn is_alive(pid: u32) -> bool {
     }
     let mut command = Command::new("tasklist");
     command.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    match command.output() {
-        Ok(output) => {
-            let text = String::from_utf8_lossy(&output.stdout);
-            text.contains(&format!("\"{pid}\""))
-        }
-        Err(_) => false,
+    match run_capture(command, Duration::from_secs(2)) {
+        Some(text) => text.contains(&format!("\"{pid}\"")),
+        None => false,
     }
 }
 

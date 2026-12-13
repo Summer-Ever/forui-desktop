@@ -706,6 +706,8 @@ pub fn run() {
       tunneldeck::commands::td_read_config_yaml,
       tunneldeck::commands::td_export_config,
       tunneldeck::commands::td_export_logs,
+      // TunnelDeck Phase 5：遗留 cloudflared 进程分级与清理
+      tunneldeck::commands::td_cleanup_leftovers,
       // LegionAuto（16 个命令；契约见 src/apps/legion/api.ts）
       legionauto::commands::legion_status,
       legionauto::commands::legion_rules,

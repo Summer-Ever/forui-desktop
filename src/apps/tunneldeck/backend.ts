@@ -13,6 +13,7 @@ import { isTauriHost } from "@/lib/tauri-host";
 import { createMockBackend } from "./mock-backend";
 import { createTauriBackend } from "./tauri-backend";
 import type {
+  CleanupReport,
   CloudflaredStatus,
   ConfigYaml,
   ImportCandidate,
@@ -71,6 +72,11 @@ export interface TunnelDeckBackend {
     content: string,
     fileName?: string,
   ): Promise<ConfigYaml>;
+  /**
+   * 结束 TunnelDeck 上次运行遗留的 cloudflared 进程（分级为 leftover 的才允许）。
+   * 后端会重新校验命令行，第三方进程只会出现在 `skipped` 里，不会被结束。
+   */
+  cleanupLeftovers(pids: readonly number[]): Promise<CleanupReport>;
 }
 
 /** Tauri 在命令未注册时抛出的错误（"Command td_xxx not found"）。 */
@@ -140,6 +146,8 @@ function withMockFallback(
     readConfigYaml: (id) => run((backend) => backend.readConfigYaml(id)),
     exportConfig: (id, destDir, content, fileName) =>
       run((backend) => backend.exportConfig(id, destDir, content, fileName)),
+    cleanupLeftovers: (pids) =>
+      run((backend) => backend.cleanupLeftovers(pids)),
   };
 }
 
