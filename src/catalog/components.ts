@@ -337,6 +337,15 @@ export const entries = [
     use: "页内右侧抽屉（无遮罩），列表旁边看详情/编辑",
     remove: "若没有任何临时详情面板需求（都用独立页面），可删",
   },
+  {
+    name: "OverlayPage",
+    kind: "component",
+    file: "src/components/page-overlay.tsx",
+    status: "core",
+    category: "布局",
+    use: "整页浮层：父页留在下面、子页以灰底面板浮在上面（四周 12px 灰边、随窗口自适应），点灰区/Esc 返回；dirty 时先确认",
+    remove: "不要删。三个应用的全部下属页面与导入入口都经由它浮层化，删掉会退化成互相覆盖的独立页面",
+  },
 ] as const satisfies readonly ComponentEntry[];
 
 export type ComponentName = (typeof entries)[number]["name"];

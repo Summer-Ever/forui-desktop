@@ -80,6 +80,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { PageMeta } from "@/lib/page-meta";
+import { PageOverlay } from "@/components/page-overlay";
 import { notify } from "@/lib/notify";
 
 const STATUS_VARIANT: Record<
@@ -1091,6 +1092,82 @@ function SheetDemo() {
 /* 画廊主体                                                                    */
 /* -------------------------------------------------------------------------- */
 
+const OVERLAY_SNIPPET = `// 路由驱动：PageMeta 里给子页加 parent="app"，打开即浮在父页之上
+<PageOverlay
+  open                       // 受控开关；路由驱动时由 PageOutlet 注入
+  title="导入"
+  parentPath="/assetvault"   // 关闭时回到的父路由
+  dirty={pendingCount > 0}   // 有未保存内容 → 关闭前确认
+  onClose={() => setOpen(false)}  // 缺省则写回 parentPath 的 hash
+>
+  <AssetImportPage />
+</PageOverlay>`;
+
+function OverlayPageDemo() {
+  const [open, setOpen] = React.useState(false);
+  const [dirty, setDirty] = React.useState(false);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" onClick={() => setOpen(true)}>
+          打开浮层页
+        </Button>
+        <label className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground">
+          <Checkbox
+            checked={dirty}
+            onCheckedChange={(next) => setDirty(next === true)}
+          />
+          <span>模拟未保存内容（dirty）</span>
+        </label>
+      </div>
+      <p className="text-2xs leading-relaxed text-muted-foreground">
+        面板窗随窗口自适应，四周始终保留约 12px 灰边；点灰区或按 Esc
+        返回父页，dirty=true 时先弹确认。下面的代码片段就是本卡片的用法。
+      </p>
+      <pre
+        data-overlay-snippet
+        className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 text-[length:var(--fs-2xs)] leading-relaxed text-muted-foreground"
+      >
+        <code>{OVERLAY_SNIPPET}</code>
+      </pre>
+      <PageOverlay
+        open={open}
+        title="浮层页 OverlayPage"
+        parentPath="/components"
+        dirty={dirty}
+        onClose={() => setOpen(false)}
+      >
+        <div className="flex flex-col gap-3 p-4">
+          <p className="text-sm">
+            这是一个受控浮层：父页「组件画廊」仍在下面，面板浮在灰底之上。
+          </p>
+          <ul className="list-disc pl-5 text-sm text-muted-foreground">
+            <li>面板尺寸自适应窗口，四周保留 12px 灰边，内容在面板内滚动</li>
+            <li>点灰区或按 Esc 关闭；dirty=true 时先弹确认对话框</li>
+            <li>路由驱动时只要在 PageMeta 里写 parent 字段，PageOutlet 自动接管</li>
+          </ul>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => setOpen(false)}>
+              关闭浮层
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setOpen(false);
+                notify({ title: "浮层已关闭", description: "父页仍在原处。" });
+              }}
+            >
+              关闭并提示
+            </Button>
+          </div>
+        </div>
+      </PageOverlay>
+    </div>
+  );
+}
+
 const DEMOS: Record<ComponentName, React.ComponentType> = {
   Button: ButtonDemo,
   Badge: BadgeDemo,
@@ -1124,6 +1201,7 @@ const DEMOS: Record<ComponentName, React.ComponentType> = {
   ScrollArea: ScrollAreaDemo,
   Resizable: ResizableDemo,
   Sheet: SheetDemo,
+  OverlayPage: OverlayPageDemo,
 };
 
 interface GalleryGroup {
@@ -1200,8 +1278,8 @@ export default function ComponentsPage() {
               </div>
               <p className="mt-1 max-w-[64ch] text-sm leading-relaxed text-muted-foreground">
                 每个组件都给出用途、可真实操作的示例和删留建议。先看左侧分类，
-                再用下面的筛选缩小范围；下拉、菜单、抽屉全部是页内绝对定位，
-                没有弹窗与遮罩。
+                再用下面的筛选缩小范围；下拉、菜单、抽屉都是页内绝对定位，
+                需要「父页留在下面、子页浮在上面」的整页浮层时用 OverlayPage。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">

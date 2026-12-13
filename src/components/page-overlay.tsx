@@ -170,18 +170,14 @@ export function PageOverlay({
 
   // The shell renders at `zoom: scale` inside a root sized `viewport / scale`;
   // a `fixed inset-0` layer inside that subtree therefore spans the whole
-  // window in *layout* pixels. Gutter and caps are authored in visual pixels,
-  // so they are divided by the scale here.
+  // window in *layout* pixels, and every px set here is multiplied by `scale`
+  // on screen. Gutter and caps are authored in visual pixels, so the final
+  // panel size is converted back to layout pixels.
   const scale = display.scale > 0 ? display.scale : 1;
-  const gutter = 12 / scale;
-  const panelWidth = Math.max(
-    240,
-    Math.min(display.layoutWidth - gutter * 2, maxWidth / scale),
-  );
-  const panelHeight = Math.max(
-    240,
-    Math.min(display.layoutHeight - gutter * 2, maxHeight / scale),
-  );
+  const viewWidth = display.layoutWidth * scale;
+  const viewHeight = display.layoutHeight * scale;
+  const panelWidth = Math.max(240, Math.min(viewWidth - 24, maxWidth) / scale);
+  const panelHeight = Math.max(240, Math.min(viewHeight - 24, maxHeight) / scale);
 
   // Portalled outside `main` (which clips and animates): inside the shell the
   // panel would be clipped to the content column and offset by route motion.
@@ -200,7 +196,7 @@ export function PageOverlay({
         // Keep wheel events inside the panel from reaching the page below.
       }}
     >
-      <div className="flex h-full items-center justify-center">
+      <div className="pointer-events-none flex h-full items-center justify-center">
         <div
           ref={panelRef}
           role="dialog"
@@ -208,7 +204,7 @@ export function PageOverlay({
           aria-label={title}
           data-overlay-panel
           className={cn(
-            "relative flex flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground",
+            "pointer-events-auto relative flex flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground",
             "shadow-2xl",
           )}
           style={{
