@@ -37,6 +37,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { PageOverlay } from "@/components/page-overlay";
 import { SectionHeader } from "@/components/section-header";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -55,7 +56,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { Sheet } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TagInput } from "@/components/ui/tag-input";
 import { Textarea } from "@/components/ui/textarea";
@@ -339,6 +339,25 @@ export function AssetVaultBrowserPage() {
   );
 
   const { activeDraft, setActiveDraft } = useInspectorDraft(activeAsset);
+
+  // 检查器改成浮层后，标题/描述与“未保存草稿”判定都在这里算；草稿字段与
+  // SingleInspector 的“保存”写回的字段一致（别名/备注/标签）。
+  const inspectorTitle =
+    selectedAssets.length > 1
+      ? `已选 ${selectedAssets.length} 项`
+      : activeAsset
+        ? displayName(activeAsset)
+        : "资产详情";
+  const inspectorDescription =
+    selectedAssets.length === 1 && activeAsset
+      ? projectNameOf(library.projects, activeAsset.projectId)
+      : "批量操作对当前选中的资产生效";
+  const inspectorDirty =
+    selectedAssets.length === 1 && activeAsset
+      ? activeDraft.alias !== (activeAsset.alias ?? "") ||
+        activeDraft.note !== (activeAsset.note ?? "") ||
+        JSON.stringify(activeDraft.tags) !== JSON.stringify(activeAsset.tags)
+      : false;
 
   const previewAsset = React.useMemo(
     () => library.assets.find((asset) => asset.id === previewId) ?? null,
@@ -1916,122 +1935,122 @@ export function AssetVaultBrowserPage() {
         </div>
       </div>
 
-      {/* 检查器（源 inspector_panel.dart） */}
-      <Sheet
+      {/* 检查器（源 inspector_panel.dart）：与其它子页一致的浮页面板，窄档 sm */}
+      <PageOverlay
         open={inspectorOpen && selectedIds.length > 0}
-        onOpenChange={setInspectorOpen}
-        width={392}
-        /* 页面根是 flex-col，Sheet 的 relative 容器若不脱离文档流会塌成 0 高（面板不可见），
-           所以让容器绝对覆盖页面内容区，并把点击穿透交还给底层列表。 */
-        containerClassName="pointer-events-none absolute inset-0 z-30"
-        className="pointer-events-auto"
-        title={
-          selectedAssets.length > 1
-            ? `已选 ${selectedAssets.length} 项`
-            : activeAsset
-              ? displayName(activeAsset)
-              : "资产详情"
-        }
-        description={
-          selectedAssets.length === 1 && activeAsset
-            ? projectNameOf(library.projects, activeAsset.projectId)
-            : "批量操作对当前选中的资产生效"
-        }
-        footer={
-          selectedAssets.length > 1 ? (
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                className="h-8 px-2.5 text-xs"
-                onClick={() => setSelectedIds([])}
-              >
-                取消选择
-              </Button>
-              <Button
-                variant="destructive"
-                className="h-8 px-2.5 text-xs"
-                onClick={() => handleTrash(selectedIds)}
-              >
-                移入回收站
-              </Button>
-            </div>
-          ) : activeAsset ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="ghost"
-                className="h-8 px-2 text-xs"
-                onClick={() => void handleReveal(activeAsset)}
-              >
-                <FolderSearch className="size-3.5" />
-                定位
-              </Button>
-              <Button
-                variant="ghost"
-                className="h-8 px-2 text-xs"
-                onClick={() => void handleOpenFile(activeAsset)}
-              >
-                <ExternalLink className="size-3.5" />
-                打开
-              </Button>
-              <Button
-                variant="outline"
-                className="h-8 px-2.5 text-xs"
-                onClick={() => {
-                  const result = assetVaultStore.refreshAssetFile(activeAsset.id);
-                  notify({
-                    destructive: result.missing,
-                    title: result.missing ? "文件丢失" : "已刷新文件状态",
-                  });
-                }}
-              >
-                <RefreshCw className="size-3.5" />
-                刷新状态
-              </Button>
-              <Button
-                className="h-8 px-2.5 text-xs"
-                onClick={() => {
-                  const changed = assetVaultStore.updateAssetMetadata(
-                    [activeAsset.id],
-                    {
-                      alias: activeDraft.alias,
-                      note: activeDraft.note,
-                      tags: activeDraft.tags,
-                    },
-                  );
-                  notify({
-                    title: "已更新元数据",
-                    description: `${changed} 个资产条目已保存。`,
-                  });
-                }}
-              >
-                保存
-              </Button>
-            </div>
-          ) : (
-            <span className="text-xs text-muted-foreground">
-              选择一个资产查看详情
-            </span>
-          )
-        }
+        title={inspectorTitle}
+        parentPath="/assetvault"
+        onClose={() => setInspectorOpen(false)}
+        dirty={inspectorDirty}
+        confirmText="检查器里还有未保存的元数据修改，放弃并关闭？"
+        size="sm"
       >
-        {selectedAssets.length > 1 ? (
-          <BatchInspector
-            assets={selectedAssets}
-            projects={library.projects}
-            onDone={() => {
-              setSelectedIds([]);
-              setInspectorOpen(false);
-            }}
-          />
-        ) : activeAsset ? (
-          <SingleInspector
-            asset={activeAsset}
-            projects={library.projects}
-            draft={activeDraft}
-            setDraft={setActiveDraft}
-          />
-        ) : null}
-      </Sheet>
+        <div className="flex h-full min-h-0 flex-col">
+          <header className="flex items-start gap-3 border-b border-border py-3 pl-4 pr-14">
+            <div className="min-w-0 space-y-0.5">
+              <h2 className="truncate text-sm font-semibold">{inspectorTitle}</h2>
+              <p className="truncate text-xs text-muted-foreground">
+                {inspectorDescription}
+              </p>
+            </div>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            {selectedAssets.length > 1 ? (
+              <BatchInspector
+                assets={selectedAssets}
+                projects={library.projects}
+                onDone={() => {
+                  setSelectedIds([]);
+                  setInspectorOpen(false);
+                }}
+              />
+            ) : activeAsset ? (
+              <SingleInspector
+                asset={activeAsset}
+                projects={library.projects}
+                draft={activeDraft}
+                setDraft={setActiveDraft}
+              />
+            ) : null}
+          </div>
+          <footer className="shrink-0 border-t border-border px-4 py-2">
+            {selectedAssets.length > 1 ? (
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  variant="outline"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => setSelectedIds([])}
+                >
+                  取消选择
+                </Button>
+                <Button
+                  variant="destructive"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => handleTrash(selectedIds)}
+                >
+                  移入回收站
+                </Button>
+              </div>
+            ) : activeAsset ? (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  variant="ghost"
+                  className="h-8 px-2 text-xs"
+                  onClick={() => void handleReveal(activeAsset)}
+                >
+                  <FolderSearch className="size-3.5" />
+                  定位
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="h-8 px-2 text-xs"
+                  onClick={() => void handleOpenFile(activeAsset)}
+                >
+                  <ExternalLink className="size-3.5" />
+                  打开
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => {
+                    const result = assetVaultStore.refreshAssetFile(activeAsset.id);
+                    notify({
+                      destructive: result.missing,
+                      title: result.missing ? "文件丢失" : "已刷新文件状态",
+                    });
+                  }}
+                >
+                  <RefreshCw className="size-3.5" />
+                  刷新状态
+                </Button>
+                <Button
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => {
+                    const changed = assetVaultStore.updateAssetMetadata(
+                      [activeAsset.id],
+                      {
+                        alias: activeDraft.alias,
+                        note: activeDraft.note,
+                        tags: activeDraft.tags,
+                      },
+                    );
+                    notify({
+                      title: "已更新元数据",
+                      description: `${changed} 个资产条目已保存。`,
+                    });
+                  }}
+                >
+                  保存
+                </Button>
+              </div>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                选择一个资产查看详情
+              </span>
+            )}
+          </footer>
+        </div>
+      </PageOverlay>
 
       <PreviewLightbox
         asset={previewAsset}

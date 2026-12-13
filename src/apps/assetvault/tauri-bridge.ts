@@ -31,6 +31,7 @@
 
 import { isTauriHost } from "@/lib/tauri-host";
 
+import type { HostInstallLocation } from "./install-root";
 import { assetTypeOf, type AssetType } from "./types";
 
 /* ------------------------------------------------------------------ */
@@ -63,6 +64,8 @@ export const ASSETVAULT_COMMANDS = {
   importLibrary: "assetvault_import_library",
   // Phase 3 新增（全库缩略图重建）
   rebuildThumbnails: "assetvault_rebuild_thumbnails",
+  // 安装位置（新库默认根跟随安装盘，见 install-root.ts）
+  installLocation: "install_location",
 } as const;
 
 export const ASSETVAULT_WATCH_EVENT = "assetvault://watch";
@@ -536,6 +539,26 @@ export async function saveLibrary(root: string, json: string): Promise<boolean> 
   if (!bridgeAvailable()) return false;
   await invoke<null>(ASSETVAULT_COMMANDS.saveLibrary, { root, json });
   return true;
+}
+/**
+ * 安装位置（exe / 安装目录 / 新库默认根）。宿主不可用或命令失败返回 null。
+ * Rust：install_location() -> { exe, installDir, defaultLibraryRoot }。
+ */
+export async function installLocation(): Promise<HostInstallLocation | null> {
+  if (!bridgeAvailable()) return null;
+  try {
+    const data = await invoke<HostInstallLocation | null>(
+      ASSETVAULT_COMMANDS.installLocation,
+    );
+    return data && typeof data.installDir === "string" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 新库默认根 <安装盘>:\AssetVault\Library；取不到返回 null（回退旧默认根）。 */
+export async function defaultLibraryRoot(): Promise<string | null> {
+  return (await installLocation())?.defaultLibraryRoot ?? null;
 }
 
 /** 缩略图转 data URL（`data:image/webp;base64,...`）；不可用返回 null。 */

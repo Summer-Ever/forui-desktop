@@ -779,6 +779,7 @@ export const route: import("@/lib/page-meta").PageMeta = {
   group: "主导航",
   app: "assetvault",
   parent: "/assetvault",
+  overlaySize: "md",
   order: 44,
   desc: "AssetVault：拖放/目录导入与忽略规则",
   status: "demo",

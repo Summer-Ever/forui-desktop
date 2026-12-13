@@ -10,6 +10,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
 mod assetvault;
+mod install_location;
 mod legionauto;
 mod tunneldeck;
 
@@ -103,17 +104,24 @@ fn show_main_window(app: &tauri::AppHandle) {
 /// 统一退出路径：托盘「退出」与 `close_to_tray=false` 的关窗都走这里。
 ///
 /// 顺序按规格固定：先同步写一次窗口状态，再 app.exit(0)；`QUITTING` 做幂等，
-/// 防止关闭窗口与托盘退出在同一瞬间各退一次。cloudflared 子进程在这里先收掉，
-/// `RunEvent::Exit` 里还会再兜一次（那时进程表已空，是无害的）。
+/// 防止关闭窗口与托盘退出在同一瞬间各退一次。cloudflared 子进程用“强制、
+/// 不等待”的方式收掉（`shutdown_all_processes_now`）：退出时窗口已经在关，
+/// 再等优雅关闭 2-3 秒就是用户感知到的“托盘退出慢”。`RunEvent::Exit` 里
+/// 还会用原 `shutdown_all_processes` 兜一次（那时进程表已空，是无害的）。
 fn exit_app(app: &tauri::AppHandle) {
   if QUITTING.swap(true, Ordering::SeqCst) {
     return;
   }
+  let started = std::time::Instant::now();
   eprintln!("[forui] exit_app -> 同步写窗口状态并 app.exit(0)");
   if let Some(win) = app.get_webview_window("main") {
     write_window_state(app, &win);
   }
-  tunneldeck::commands::shutdown_all_processes();
+  tunneldeck::commands::shutdown_all_processes_now();
+  eprintln!(
+    "[forui] exit_app: 强制结束 cloudflared 用时 {} ms",
+    started.elapsed().as_millis()
+  );
   app.exit(0);
 }
 
@@ -625,6 +633,8 @@ pub fn run() {
       settings_get,
       settings_set_autostart,
       settings_set_silent,
+      // 安装位置：新素材库默认根跟随安装盘（src/apps/assetvault/install-root.ts）
+      install_location::install_location,
       assetvault::pick::assetvault_pick_directory,
       assetvault::pick::assetvault_pick_files,
       assetvault::scan::assetvault_scan_directory,

@@ -58,6 +58,7 @@ export function PageOutlet({
         open
         parentPath={parent.path}
         title={page.title}
+        size={page.overlaySize ?? "lg"}
         dirty={dirty}
       >
         <OverlayDirtyProvider value={markDirty}>

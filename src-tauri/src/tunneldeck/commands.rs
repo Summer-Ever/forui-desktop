@@ -40,6 +40,32 @@ pub fn shutdown_all_processes() {
     for (_, entry) in processes {
         let _ = process::terminate(entry.pid);
     }
+    if mark_tunnels_stopped(&mut state) {
+        let _ = store::save_tunnels(&state);
+    }
+}
+
+/// 应用退出专用：强制结束、不等待（见 process::terminate_now）。
+///
+/// 托盘「退出」和 close_to_tray=false 的关窗都走 exit_app → 本函数。它不做
+/// 任何优雅等待，只把 taskkill 发出去就返回，随后 app.exit(0) 立即执行，
+/// 因此用户点退出后进程不会再有 2-3 秒卡顿。常规「停止隧道」仍走
+/// shutdown_all_processes / td_stop_tunnel，保留优雅关闭语义。
+pub fn shutdown_all_processes_now() {
+    let Ok(mut state) = store::deck() else {
+        return;
+    };
+    let processes = std::mem::take(&mut state.processes);
+    for (_, entry) in processes {
+        process::terminate_now(entry.pid);
+    }
+    if mark_tunnels_stopped(&mut state) {
+        let _ = store::save_tunnels(&state);
+    }
+}
+
+/// 把内存里所有隧道标记为已停止；返回是否有变化（有变化才需要落盘）。
+fn mark_tunnels_stopped(state: &mut DeckState) -> bool {
     let mut changed = false;
     for tunnel in &mut state.tunnels {
         if tunnel.pid.is_some() || tunnel.state != TunnelRunState::Stopped {
@@ -50,9 +76,7 @@ pub fn shutdown_all_processes() {
             changed = true;
         }
     }
-    if changed {
-        let _ = store::save_tunnels(&state);
-    }
+    changed
 }
 
 // ---------------------------------------------------------------------------

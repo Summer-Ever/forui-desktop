@@ -953,6 +953,7 @@ export const route: import("@/lib/page-meta").PageMeta = {
   group: "主导航",
   app: "assetvault",
   parent: "/assetvault",
+  overlaySize: "md",
   order: 43,
   desc: "AssetVault：项目树、层级、封面与绑定文件夹",
   status: "demo",

@@ -75,6 +75,40 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, log: std::path::Pa
         .ok();
 }
 
+/// 应用退出专用：强制结束整棵进程树并**立即返回**，不等进程真正消失。
+///
+/// `terminate()` 那套“先温和、3 秒后再强杀、再等 3 秒”是给「停止隧道」用的：
+/// 用户还在界面前，值得给它优雅关闭的机会。应用退出时窗口已经在关，多等这
+/// 2-3 秒就是用户感知到的“托盘退出慢”，所以这里只把 `taskkill /F /T` 发出去，
+/// 收尾交给操作系统。语义与 `terminate` 明确分开，别用来停常规隧道。
+pub fn terminate_now(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let mut command = Command::new("taskkill");
+    command.args(["/F", "/T", "/PID", &pid.to_string()]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    // Deliberately `spawn` + drop: no `status()`/`wait`, no `wait_gone`. The
+    // taskkill process finishes the kill after we have already exited.
+    match command.spawn() {
+        Ok(child) => {
+            eprintln!(
+                "[forui] terminate_now: taskkill /F /T /PID {pid} 已发出（pid={}，不等待）",
+                child.id()
+            );
+        }
+        Err(err) => eprintln!("[forui] terminate_now: taskkill 启动失败 pid={pid}: {err}"),
+    }
+}
+
 /// 先温和结束（`taskkill /T`），超时再 `/F`；返回进程是否已消失。
 pub fn terminate(pid: u32) -> Result<bool, String> {
     let _ = kill(pid, false);

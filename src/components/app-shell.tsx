@@ -50,7 +50,6 @@ import {
   pageIcon,
   PAGE_GROUP_ORDER,
   type PageApp,
-  type PageGroup,
 } from "@/lib/page-meta";
 import {
   entryKey,
@@ -59,6 +58,7 @@ import {
   type NavPosition,
 } from "@/lib/nav-order";
 import { useAppExpansion } from "@/hooks/use-app-expansion";
+import { useNavDrag } from "@/hooks/use-nav-drag";
 import { useNavOrder } from "@/hooks/use-nav-order";
 import { clearLogs, log } from "@/lib/logs";
 import { notify } from "@/lib/notify";
@@ -644,86 +644,15 @@ function SidebarContent({
     };
   }, [samplesOpen, prefs.fontScale, prefs.density]);
 
-  // --- Navigation drag & drop -------------------------------------------
-  // The shell only translates pointer events into a `NavPosition`; ordering
-  // itself is `moveEntryAt` in `src/lib/nav-order.ts`.
-  const [dragging, setDragging] = React.useState<{
-    key: string;
-    from: NavPosition;
-  } | null>(null);
-  const [dropTarget, setDropTarget] = React.useState<NavPosition | null>(null);
-
-  const endDrag = React.useCallback(() => {
-    setDragging(null);
-    setDropTarget(null);
-  }, []);
-
-  const startDrag = (
-    event: React.DragEvent,
-    entry: NavEntry,
-    from: NavPosition,
-  ) => {
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", entryKey(entry));
-    setDragging({ key: entryKey(entry), from });
-  };
-
-  /** Insertion slot under the pointer: the row's upper half means "before". */
-  const dropSlot = (
-    event: React.DragEvent,
-    group: PageGroup,
-    index: number,
-  ): NavPosition => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const after = event.clientY > rect.top + rect.height / 2;
-    return { group, index: after ? index + 1 : index };
-  };
-
-  const handleRowDragOver = (
-    event: React.DragEvent,
-    group: PageGroup,
-    index: number,
-  ) => {
-    if (!dragging) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    setDropTarget(dropSlot(event, group, index));
-  };
-
-  const handleRowDrop = (
-    event: React.DragEvent,
-    group: PageGroup,
-    index: number,
-  ) => {
-    if (!dragging) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onMoveEntry(dragging.from, dropSlot(event, group, index));
-    endDrag();
-  };
-
-  const handleGroupDragOver = (
-    event: React.DragEvent,
-    group: PageGroup,
-    length: number,
-  ) => {
-    if (!dragging) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    setDropTarget({ group, index: length });
-  };
-
-  const handleGroupDrop = (
-    event: React.DragEvent,
-    group: PageGroup,
-    length: number,
-  ) => {
-    if (!dragging) return;
-    event.preventDefault();
-    onMoveEntry(dragging.from, { group, index: length });
-    endDrag();
-  };
+  // --- Navigation reordering --------------------------------------------
+  // Pointer-driven (not HTML5 DnD): a row can be pressed and dragged anywhere,
+  // the expand chevron is excluded, and the drop lands on the row under the
+  // pointer. Ordering itself is `moveEntryAt` in `src/lib/nav-order.ts`.
+  const {
+    dragging,
+    dropTarget,
+    rowProps: navRowProps,
+  } = useNavDrag({ onMove: onMoveEntry });
 
   return (
     <>
@@ -836,30 +765,10 @@ function SidebarContent({
           const collapsible = group === "示例" && !rail;
           const open = collapsible ? samplesOpen : true;
 
-          const groupHandlers = {
-            onDragOver: (event: React.DragEvent) => {
-              if (rail) return;
-              handleGroupDragOver(event, group, entries.length);
-            },
-            onDrop: (event: React.DragEvent) => {
-              if (rail) return;
-              handleGroupDrop(event, group, entries.length);
-            },
-          };
-
+          // Drag is pointer-driven and only exists on the labelled sidebar; the
+          // icon rail has no room for a meaningful drop target.
           const rowDragProps = (entry: NavEntry, index: number) =>
-            rail
-              ? {}
-              : {
-                  draggable: true,
-                  onDragStart: (event: React.DragEvent) =>
-                    startDrag(event, entry, { group, index }),
-                  onDragEnd: endDrag,
-                  onDragOver: (event: React.DragEvent) =>
-                    handleRowDragOver(event, group, index),
-                  onDrop: (event: React.DragEvent) =>
-                    handleRowDrop(event, group, index),
-                };
+            rail ? {} : navRowProps(entry, { group, index });
 
           const renderEntry = (entry: NavEntry, index: number) => {
             const key = entryKey(entry);
@@ -990,8 +899,7 @@ function SidebarContent({
               key={group}
               className="mb-2 last:mb-0"
               data-nav-group={group}
-              {...groupHandlers}
-            >
+                  >
               {collapsible ? (
                 <button
                   type="button"

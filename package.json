@@ -10,6 +10,7 @@
     "build:web:impose": "node scripts/build-web.mjs impose",
     "build:impose": "tsc -b && node scripts/build-web.mjs impose",
     "lint": "oxlint",
+    "test:assetvault-root": "node scripts/check-assetvault-root.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:impose": "tauri build --config src-tauri/tauri.impose.conf.json",

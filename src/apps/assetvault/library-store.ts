@@ -15,9 +15,11 @@
 
 import * as React from "react";
 
+import { LEGACY_DEFAULT_LIBRARY_ROOT, resolveHostLibraryRoot } from "./install-root";
 import { createMockLibrary } from "./mock-data";
 import {
   bridgeAvailable,
+  defaultLibraryRoot,
   deleteDuplicates,
   deletePaths,
   exportLibrary,
@@ -97,8 +99,12 @@ const EMPTY_SCAN: ScanProgress = {
   error: null,
 };
 
+/**
+ * oot 的哨兵空值：库里没存过根就保持空，hydrateFromHost 才知道要按
+ * 「安装盘默认根」新建（见 install-root.ts），而不是把旧默认值当成用户选择。
+ */
 const DEFAULT_SETTINGS: LibrarySettings = {
-  root: "D:\\AssetVault\\Library",
+  root: "",
   ignoreRules: [".git", "node_modules", "*.tmp"],
   thumbnailSize: 512,
   watchFolders: true,
@@ -372,7 +378,8 @@ function shapePersisted(raw: unknown): PersistedLibrary | null {
   }
   return {
     version: STORAGE_VERSION,
-    settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+    // 老库文件若缺 settings.root，仍按旧默认根理解（历史数据只有 D: 一种）。
+    settings: { ...DEFAULT_SETTINGS, root: LEGACY_DEFAULT_LIBRARY_ROOT, ...(parsed.settings ?? {}) },
     projects: parsed.projects,
     assets: parsed.assets,
     thumbnails: parsed.thumbnails ?? {},
@@ -627,9 +634,15 @@ export class AssetVaultStore {
 
   /** 桌面宿主：读 `<root>/assetvault-library.json`；首次打开做一次 localStorage 迁移。 */
   private async hydrateFromHost(): Promise<void> {
-    const root = this.snapshot.settings.root;
+    // 空串 = 从未保存过库根（新建库），不能拿它当地址去读盘。
+    const storedRoot = this.snapshot.settings.root;
     try {
-      const raw = await loadLibrary(root);
+      let raw = storedRoot ? await loadLibrary(storedRoot) : null;
+      // 老用户：库文件还写在旧默认根（D:\AssetVault\Library）。默认值换盘后
+      // 必须先认领这份数据，否则会被当成“全新库”覆盖成空索引。
+      if (!raw && (!storedRoot || storedRoot === LEGACY_DEFAULT_LIBRARY_ROOT)) {
+        raw = await loadLibrary(LEGACY_DEFAULT_LIBRARY_ROOT);
+      }
       const disk = raw ? shapePersisted(JSON.parse(raw)) : null;
       if (disk) {
         this.applyPersisted(disk);
@@ -645,12 +658,19 @@ export class AssetVaultStore {
         this.scheduleSave();
         return;
       }
-      // 全新库：空索引 + 立刻落一份文件，让「库根」目录真实存在。
+      // 全新库：默认根跟随安装盘（用户显式存过根则沿用），再落一份文件让目录真实存在。
+      const installDefaultRoot = await defaultLibraryRoot();
+      const root = resolveHostLibraryRoot({
+        storedRoot: storedRoot || null,
+        installDefaultRoot,
+        legacyRootExists: false,
+      });
+      console.info(`[assetvault] 新建库默认根：${root}（安装盘默认：${installDefaultRoot ?? "未知"}）`);
       this.commit(
         {
           status: "ready",
           error: null,
-          settings: DEFAULT_SETTINGS,
+          settings: { ...DEFAULT_SETTINGS, root },
           projects: [],
           assets: [],
           thumbnails: {},

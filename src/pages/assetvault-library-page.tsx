@@ -340,7 +340,7 @@ export function AssetVaultLibraryPage() {
                   if (event.key === "Enter") saveRoot();
                 }}
                 className="num h-8 min-w-[220px] flex-1 text-xs"
-                placeholder="D:\\AssetVault\\Library"
+                placeholder="安装盘:\\AssetVault\\Library"
                 aria-label="库根目录"
               />
               <Button
@@ -852,6 +852,7 @@ export const route: import("@/lib/page-meta").PageMeta = {
   group: "主导航",
   app: "assetvault",
   parent: "/assetvault",
+  overlaySize: "md",
   order: 45,
   desc: "AssetVault：库根目录、忽略规则、索引状态与重建",
   status: "demo",

@@ -28,6 +28,20 @@ import { useDisplayMetrics } from "@/lib/display";
  * never used). `disableBackdropClose` keeps pages that must not be dismissed
  * accidentally; `confirmBackdropClose` asks before a dismiss.
  */
+/**
+ * Size tier of the panel. Sub-pages with little content (the AssetVault
+ * dialogs) read better at `md`; dense work surfaces (logs, tunnel forms) keep
+ * the full `lg` width. Caps are authored in *visual* CSS pixels and shrunk to
+ * the window below.
+ */
+export type OverlaySize = "sm" | "md" | "lg";
+
+export const OVERLAY_SIZES: Record<OverlaySize, { width: number; height: number }> = {
+  sm: { width: 560, height: 640 },
+  md: { width: 720, height: 720 },
+  lg: { width: 968, height: 800 },
+};
+
 export interface PageOverlayProps {
   open: boolean;
   title: string;
@@ -42,9 +56,11 @@ export interface PageOverlayProps {
   disableBackdropClose?: boolean;
   /** Backdrop clicks ask before closing (same dialog as `dirty`). */
   confirmBackdropClose?: boolean;
-  /** Panel width cap in CSS pixels; defaults to 1280. */
+  /** Size tier of the panel; defaults to `lg`. */
+  size?: OverlaySize;
+  /** Panel width cap in visual CSS pixels; overrides the `size` preset. */
   maxWidth?: number;
-  /** Panel height cap in CSS pixels; defaults to 920. */
+  /** Panel height cap in visual CSS pixels; overrides the `size` preset. */
   maxHeight?: number;
   children: ReactNode;
 }
@@ -99,8 +115,9 @@ export function PageOverlay({
   confirmText = "放弃未保存的更改并返回？",
   disableBackdropClose = false,
   confirmBackdropClose = false,
-  maxWidth = 1280,
-  maxHeight = 920,
+  size = "lg",
+  maxWidth,
+  maxHeight,
   children,
 }: PageOverlayProps): ReactElement | null {
   const [confirming, setConfirming] = useState(false);
@@ -176,8 +193,11 @@ export function PageOverlay({
   const scale = display.scale > 0 ? display.scale : 1;
   const viewWidth = display.layoutWidth * scale;
   const viewHeight = display.layoutHeight * scale;
-  const panelWidth = Math.max(240, Math.min(viewWidth - 24, maxWidth) / scale);
-  const panelHeight = Math.max(240, Math.min(viewHeight - 24, maxHeight) / scale);
+  const preset = OVERLAY_SIZES[size];
+  const widthCap = maxWidth ?? preset.width;
+  const heightCap = maxHeight ?? preset.height;
+  const panelWidth = Math.max(240, Math.min(viewWidth - 24, widthCap, viewWidth * 0.94) / scale);
+  const panelHeight = Math.max(240, Math.min(viewHeight - 24, heightCap, viewHeight * 0.9) / scale);
 
   // Portalled outside `main` (which clips and animates): inside the shell the
   // panel would be clipped to the content column and offset by route motion.
@@ -203,6 +223,7 @@ export function PageOverlay({
           aria-modal="true"
           aria-label={title}
           data-overlay-panel
+          data-overlay-size={size}
           className={cn(
             "pointer-events-auto relative flex flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground",
             "shadow-2xl",

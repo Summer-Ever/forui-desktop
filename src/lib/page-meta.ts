@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { EDITION, type Edition } from "./edition";
+import type { OverlaySize } from "@/components/page-overlay";
 import pageModules from "@/lib/page-modules";
 
 /**
@@ -74,6 +75,11 @@ export interface PageMeta {
    * opens as an overlay on top of its parent (see `PageOverlay`).
    */
   parent?: string;
+  /**
+   * Size tier of the overlay panel this page opens in. Omitted means `lg`
+   * (full work-surface width); dialogs with little content use `md`.
+   */
+  overlaySize?: OverlaySize;
 }
 
 export interface PageModule {
