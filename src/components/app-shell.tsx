@@ -35,7 +35,6 @@ import {
 import { copyDiagnostics } from "@/lib/diagnostics";
 import { useDisplayMetrics } from "@/lib/display";
 import {
-  APP_SUBTITLE,
   APP_TITLE,
   hashForRoute,
   routeFromHash,
@@ -735,9 +734,6 @@ function SidebarContent({
                 className="font-display break-words text-sm font-semibold leading-snug text-sidebar-foreground"
               >
                 {APP_TITLE}
-              </span>
-              <span className="break-words text-xs leading-snug text-muted-foreground">
-                {APP_SUBTITLE}
               </span>
             </>
           ) : null}

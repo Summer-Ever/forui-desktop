@@ -22,7 +22,7 @@ import {
   type DiagnosticsSnapshot,
 } from "@/lib/diagnostics";
 import { log } from "@/lib/logs";
-import { APP_SUBTITLE, APP_TITLE } from "@/lib/navigation";
+import { APP_TITLE } from "@/lib/navigation";
 import { notify } from "@/lib/notify";
 import { usePreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
@@ -117,7 +117,7 @@ export function AboutPage() {
               </Badge>
             </div>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              {APP_SUBTITLE} — 基于 Tauri 2 + React + Tailwind 的桌面骨架，用来验证
+              {APP_TITLE} — 基于 Tauri 2 + React + Tailwind 的桌面外壳，用来验证
               Windows 端窗口、主题与缩放链路。
             </p>
           </div>

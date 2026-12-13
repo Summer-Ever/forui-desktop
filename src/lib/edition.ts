@@ -16,4 +16,4 @@ export const EDITION: Edition =
 export const APP_TITLE =
   EDITION === "impose" ? "Tenon Impose 拼版" : "Tenon 榫卯";
 export const APP_SUBTITLE =
-  EDITION === "impose" ? "拼版与装订" : "Windows Skeleton";
+  EDITION === "impose" ? "拼版与装订" : "三合一工作台";
