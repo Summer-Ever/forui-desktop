@@ -17,7 +17,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import tenonAppIcon from "@/assets/tenon-app-icon.png";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { WindowControls } from "@/components/window-controls";
 import {
@@ -671,21 +670,90 @@ function SidebarContent({
           top-left corner, then the mark, the full product name, the subtitle
           and the version. Nothing here may truncate: the sidebar is allowed to
           grow (and the labels to wrap) instead of eliding the name. */}
+      {rail ? (
+        /* Collapsed sidebar (the 56 px rail). The mark is the rail's first
+           element — it belongs at the very top — and the window glyphs below it
+           are *rail rows*, not a separate icon strip: same 36 px square, same
+           corner radius, same hover fill and the same centred axis as every
+           navigation row further down. A hairline closes the block before
+           主导航. */
+        <div
+          data-tauri-drag-region
+          data-rail-header
+          className="flex flex-col items-center px-2 pb-2 pt-2"
+        >
+          {/* The product mark is the latest tenon icon from the design source
+              (`forui_design/icons/tiles/tenon-tab-tile.svg`): ink tile, paper
+              tenon, vermillion square. Inlined as vector so the 26 px slot is
+              pixel-crisp at every DPR instead of rescaling a 128 px bitmap. The
+              tile's own rx (12/64) maps to 5 px here, so the hairline ring
+              follows the tile's corner instead of cutting across it. */}
+          <div
+            data-rail-brand
+            title={APP_TITLE}
+            className="flex size-9 shrink-0 items-center justify-center"
+          >
+            <svg
+              viewBox="0 0 64 64"
+              data-brand-icon
+              role="img"
+              aria-label={APP_TITLE}
+              className="size-[26px] shrink-0 select-none rounded-[5px] ring-1 ring-black/10 dark:ring-white/15"
+            >
+              <rect width="64" height="64" rx="12" fill="#15171B" />
+              <g transform="translate(32 32) scale(0.82) translate(-32 -32)">
+                <path d="M5 10H36V54H5Z" fill="#F5F2EB" />
+                <path d="M40 23H58V41H40Z" fill="#E24E1B" />
+              </g>
+            </svg>
+          </div>
+          <div className="mt-1.5 flex flex-col items-center gap-0.5">
+            <SidebarIconButton
+              rail
+              label="展开侧边栏"
+              icon={PanelLeftOpen}
+              onClick={onToggle}
+            />
+            <SidebarIconButton
+              rail
+              label={`主题：${THEME_MODE_LABELS[prefs.themeMode]}`}
+              icon={ThemeIcon}
+              onClick={() => setThemeMode(nextThemeMode(prefs.themeMode))}
+            />
+            <SidebarIconButton
+              rail
+              label="系统通知"
+              icon={Bell}
+              onClick={() =>
+                notify({
+                  icon: <Bell className="size-3.5" />,
+                  title: "暂无未读通知",
+                  description: "所有桌面任务运行正常。",
+                })
+              }
+            />
+            <SidebarIconButton
+              rail
+              label={railGroupLabels ? "隐藏分组名称" : "显示分组名称"}
+              icon={Rows3}
+              onClick={onToggleRailGroupLabels}
+            />
+          </div>
+          <div
+            aria-hidden
+            data-rail-divider
+            className="mt-2 h-px w-7 rounded-full bg-sidebar-border/60"
+          />
+        </div>
+      ) : (
       <div data-tauri-drag-region className="flex flex-col px-3 pb-3 pt-1.5">
         {/* Top-left cluster: collapse button first, then the theme and
             notification glyphs the user asked to keep beside it. */}
-        <div
-          className={cn(
-            "flex items-center gap-0.5",
-            // Four 28 px buttons cannot sit in a 56 px column: on the rail the
-            // cluster stacks vertically instead of overflowing the fixed width.
-            rail && "flex-col items-center gap-1",
-          )}
-        >
+        <div className="flex items-center gap-0.5">
           <SidebarIconButton
-            label={rail ? "展开侧边栏" : "收起侧边栏"}
-            icon={rail ? PanelLeftOpen : PanelLeft}
-            className={cn("opacity-60 hover:opacity-100", !rail && "-ml-1")}
+            label="收起侧边栏"
+            icon={PanelLeft}
+            className="-ml-1 opacity-60 hover:opacity-100"
             onClick={onToggle}
           />
           <SidebarIconButton
@@ -706,49 +774,33 @@ function SidebarContent({
               })
             }
           />
-          {rail ? (
-            <SidebarIconButton
-              label={railGroupLabels ? "隐藏分组名称" : "显示分组名称"}
-              icon={Rows3}
-              className="opacity-60 hover:opacity-100"
-              onClick={onToggleRailGroupLabels}
-            />
-          ) : null}
         </div>
-        <div
-          className={cn("mt-1.5 flex flex-col gap-1", rail && "items-center")}
-        >
-          <div
-            className={cn(
-              "mb-0.5 flex size-8 shrink-0 items-center justify-center",
-              rail && "mx-auto",
-            )}
-            title={rail ? APP_TITLE : undefined}
-          >
-            {/* The product mark is the real desktop icon — ink tile, paper
-                tenon, vermillion square — not a generic line glyph. The 128 px
-                source drawn at 26 px stays crisp at every DPR the shell
-                supports. */}
-            <img
-              src={tenonAppIcon}
-              alt={rail ? APP_TITLE : ""}
+        <div className="mt-1.5 flex flex-col gap-1">
+          <div className="mb-0.5 flex size-8 shrink-0 items-center justify-center">
+            {/* Same mark as the rail; text sits beside it here, not beneath. */}
+            <svg
+              viewBox="0 0 64 64"
               data-brand-icon
-              draggable={false}
-              className="size-[26px] shrink-0 select-none rounded-[6px] ring-1 ring-black/10 dark:ring-white/15"
-            />
+              role="img"
+              aria-hidden
+              className="size-[26px] shrink-0 select-none rounded-[5px] ring-1 ring-black/10 dark:ring-white/15"
+            >
+              <rect width="64" height="64" rx="12" fill="#15171B" />
+              <g transform="translate(32 32) scale(0.82) translate(-32 -32)">
+                <path d="M5 10H36V54H5Z" fill="#F5F2EB" />
+                <path d="M40 23H58V41H40Z" fill="#E24E1B" />
+              </g>
+            </svg>
           </div>
-          {!rail ? (
-            <>
-              <span
-                data-brand-name
-                className="font-display break-words text-sm font-semibold leading-snug text-sidebar-foreground"
-              >
-                {APP_TITLE}
-              </span>
-            </>
-          ) : null}
+          <span
+            data-brand-name
+            className="font-display break-words text-sm font-semibold leading-snug text-sidebar-foreground"
+          >
+            {APP_TITLE}
+          </span>
         </div>
       </div>
+      )}
 
 
 
@@ -1186,6 +1238,9 @@ interface SidebarIconButtonProps {
   icon: LucideIcon;
   onClick: () => void;
   className?: string;
+  /** Rail form: a full navigation row (36 px square, nav hover fill), not the
+   *  28 px glyph button the expanded header uses. */
+  rail?: boolean;
 }
 
 function SidebarIconButton({
@@ -1193,6 +1248,7 @@ function SidebarIconButton({
   icon: Icon,
   onClick,
   className,
+  rail = false,
 }: SidebarIconButtonProps) {
   return (
     <Tooltip>
@@ -1200,14 +1256,23 @@ function SidebarIconButton({
         <Button
           variant="ghost"
           size="icon"
-          className={cn("size-7 shrink-0 text-muted-foreground", className)}
+          className={cn(
+            "shrink-0",
+            rail
+              ? // Matches `SidebarItem` in rail form: h-9 w-9 rounded-md with
+                // the navigation rows' colour and hover fill, so the utility
+                // glyphs read as the first rows of the same column.
+                "size-9 rounded-md text-[var(--sidebar-item)] hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+              : "size-7 text-muted-foreground",
+            className,
+          )}
           aria-label={label}
           onClick={onClick}
         >
-          <Icon className="size-[15px]" />
+          <Icon className={rail ? "size-4" : "size-[15px]"} />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top">{label}</TooltipContent>
+      <TooltipContent side={rail ? "right" : "top"}>{label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -1262,7 +1327,9 @@ function SidebarItem({
         "relative flex h-8 w-full items-center gap-2.5 rounded-md pl-3 pr-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         (trailing || disclosure) && "pr-7",
         disclosure && "pr-12",
-        rail && "h-9 w-9 justify-center gap-0 px-0",
+        // `mx-auto` keeps the 36 px square on the rail's centre axis — the same
+        // axis the brand and the utility glyphs above it sit on.
+        rail && "mx-auto h-9 w-9 justify-center gap-0 px-0",
         selected
           ? "bg-[var(--sidebar-item-active-bg)] font-medium text-[var(--sidebar-item-active-fg)]"
           : "text-[var(--sidebar-item)] hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",

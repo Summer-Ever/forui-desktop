@@ -23,6 +23,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSearch,
+  FolderTree,
   Image as ImageIcon,
   LayoutGrid,
   List,
@@ -82,6 +83,11 @@ import {
   useAssetQuery,
   useLibrary,
 } from "@/apps/assetvault/library-store";
+import {
+  LIBRARY_FOCUS_PROJECT_EVENT,
+  readLastLibraryProjectId,
+  rememberLibraryProjectId,
+} from "@/apps/assetvault/library-selection";
 import { openPath, revealPath } from "@/apps/assetvault/tauri-bridge";
 import type { DuplicateGroup } from "@/apps/assetvault/tauri-bridge";
 import { PreviewLightbox } from "@/apps/assetvault/preview-lightbox";
@@ -102,6 +108,7 @@ import {
   type AssetType,
   type Density,
   type GroupMode,
+  type LibrarySnapshot,
   type LibraryViewState,
   type Project,
   type SmartView,
@@ -222,6 +229,36 @@ function buildAssetGroups(
 /* 页面                                                                */
 /* ------------------------------------------------------------------ */
 
+/** 项目下拉里「全部项目」的哨兵值（Radix Select 不接受空字符串）。 */
+const ALL_PROJECTS_VALUE = "__all__";
+
+function liveProject(
+  library: LibrarySnapshot,
+  projectId: string,
+): Project | null {
+  return (
+    library.projects.find(
+      (project) => project.id === projectId && !project.isDeleted,
+    ) ?? null
+  );
+}
+
+/**
+ * 打开素材库时应该选中的项目：localStorage（上次选择）→ settings.lastView。
+ *
+ * 项目已删除，或该项目一项资产都没有而库里还有资产时回退「全部项目」：
+ * 否则会出现「库里有 31 项、列表却是 0 项」的死角（用户反馈的问题）。
+ */
+function resolveInitialProject(library: LibrarySnapshot): string | null {
+  const remembered =
+    readLastLibraryProjectId() ?? library.settings.lastView?.projectId ?? null;
+  if (!remembered) return null;
+  if (!liveProject(library, remembered)) return null;
+  const inProject = runQuery(library, { projectId: remembered, limit: 0 }).total;
+  if (inProject > 0) return remembered;
+  return runQuery(library, { limit: 0 }).total > 0 ? null : remembered;
+}
+
 export function AssetVaultBrowserPage() {
   const library = useLibrary();
 
@@ -281,6 +318,11 @@ export function AssetVaultBrowserPage() {
     () => flattenTree(tree, expanded),
     [tree, expanded],
   );
+  /** 项目下拉的选项：项目树的全部层级（不受侧栏是否展开影响）。 */
+  const projectOptions = React.useMemo(() => {
+    const allIds = new Set(library.projects.map((project) => project.id));
+    return flattenTree(tree, allIds);
+  }, [library.projects, tree]);
 
   const page = useAssetQuery({
     smartView: smartView === "all" ? undefined : smartView,
@@ -314,6 +356,21 @@ export function AssetVaultBrowserPage() {
   }, [library]);
 
   const filtered = Boolean(search.trim()) || type !== "all" || role !== "all";
+
+  /** 当前筛选的项目（下拉与空态文案共用）。 */
+  const selectedProject = projectId ? liveProject(library, projectId) : null;
+
+  /**
+   * 切换项目：「全部项目」= null。选择后回到「全部资产」智能视图并重置分页，
+   * 否则会撞上「回收站 + 项目」这种永远空着的组合；同时记住这次选择。
+   */
+  const chooseProject = React.useCallback((next: string | null) => {
+    setDedupeMode(false);
+    setProjectId(next);
+    setSmartView("all");
+    setLimit(PAGE_SIZE);
+    rememberLibraryProjectId(next);
+  }, []);
 
   /* ---------------- 选中维护 ---------------- */
 
@@ -380,9 +437,16 @@ export function AssetVaultBrowserPage() {
     if (viewRestoredRef.current || library.status !== "ready") return;
     viewRestoredRef.current = true;
     const last = library.settings.lastView;
-    if (!last) return;
-    if (last.smartView) setSmartView(last.smartView);
-    setProjectId(last.projectId ?? null);
+    const project = resolveInitialProject(library);
+    // 项目来自 localStorage（上次选择 / 项目页跳转）而非 lastView 时，智能视图
+    // 要让位给「全部资产」，否则会叠成「收藏 + 该项目」这种凭空空掉的条件。
+    const projectFromJump = Boolean(project) && project !== (last?.projectId ?? null);
+    setProjectId(project);
+    if (!last) {
+      if (projectFromJump) setSmartView("all");
+      return;
+    }
+    if (last.smartView) setSmartView(projectFromJump ? "all" : last.smartView);
     if (last.search) setSearch(last.search);
     if (last.type) setType(last.type);
     if (last.role) setRole(last.role);
@@ -391,7 +455,21 @@ export function AssetVaultBrowserPage() {
     if (last.view) setView(last.view);
     if (last.density) setDensity(last.density);
     if (last.groupBy) setGroupBy(last.groupBy);
-  }, [library.settings.lastView, library.status]);
+  }, [library, library.settings.lastView, library.status]);
+
+  // 项目页的「在素材库里查看」：浮层底下的本页不卸载，靠事件同步项目选择。
+  React.useEffect(() => {
+    const sync = () => chooseProject(readLastLibraryProjectId());
+    window.addEventListener(LIBRARY_FOCUS_PROJECT_EVENT, sync);
+    return () => window.removeEventListener(LIBRARY_FOCUS_PROJECT_EVENT, sync);
+  }, [chooseProject]);
+
+  // 选中的项目被删除时回退「全部项目」，别让筛选停在一个不存在的项目上。
+  React.useEffect(() => {
+    if (projectId && library.status === "ready" && !liveProject(library, projectId)) {
+      chooseProject(null);
+    }
+  }, [chooseProject, library, projectId]);
 
   // 变更后落盘（store 内部 250ms 防抖 + 原子写）。
   React.useEffect(() => {
@@ -1279,10 +1357,7 @@ export function AssetVaultBrowserPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setDedupeMode(false);
-                        setProjectId(project.id);
-                        setSmartView("all");
-                        setLimit(PAGE_SIZE);
+                        chooseProject(project.id);
                       }}
                       onDragOver={(event) => {
                         if (!event.dataTransfer.types.includes(ASSET_DRAG_MIME)) {
@@ -1358,6 +1433,33 @@ export function AssetVaultBrowserPage() {
         {/* 中间：工具栏 + 内容 + 状态栏 */}
         <div className="flex min-w-0 flex-1 flex-col rounded-xl border border-border bg-card/40">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
+            <Select
+              value={projectId ?? ALL_PROJECTS_VALUE}
+              onValueChange={(value) =>
+                chooseProject(value === ALL_PROJECTS_VALUE ? null : value)
+              }
+            >
+              <SelectTrigger
+                aria-label="项目筛选"
+                title="按项目筛选，选择会被记住"
+                className="h-8 w-[176px] shrink-0 gap-1.5 px-2.5 text-xs"
+              >
+                <FolderTree className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {selectedProject?.name ?? "全部项目"}
+                </span>
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value={ALL_PROJECTS_VALUE}>全部项目</SelectItem>
+                {projectOptions.map((node) => (
+                  <SelectItem key={node.project.id} value={node.project.id}>
+                    <span style={{ paddingLeft: node.depth * 12 }}>
+                      {node.project.name}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <div className="relative min-w-[180px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -1647,6 +1749,8 @@ export function AssetVaultBrowserPage() {
                       <Search className="size-5" />
                     ) : smartView === "trash" ? (
                       <Trash2 className="size-5" />
+                    ) : selectedProject ? (
+                      <FolderTree className="size-5" />
                     ) : (
                       <ImageIcon className="size-5" />
                     )
@@ -1656,14 +1760,18 @@ export function AssetVaultBrowserPage() {
                       ? "没有匹配的资产"
                       : smartView === "trash"
                         ? "回收站是空的"
-                        : "这里还没有资产"
+                        : selectedProject
+                          ? `「${selectedProject.name}」里还没有资产`
+                          : "这里还没有资产"
                   }
                   description={
                     filtered
                       ? "换个关键词，或清除筛选条件。"
                       : smartView === "trash"
                         ? "移入回收站的资产会出现在这里，可随时还原。"
-                        : "把文件或文件夹拖进窗口，或使用右上角的导入按钮。"
+                        : selectedProject
+                          ? "这个项目下没有资产；切到「全部项目」可以看整库。"
+                          : "把文件或文件夹拖进窗口，或使用右上角的导入按钮。"
                   }
                   action={
                     filtered ? (
@@ -1674,6 +1782,25 @@ export function AssetVaultBrowserPage() {
                       >
                         清除筛选
                       </Button>
+                    ) : selectedProject && smartView !== "trash" ? (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          className="h-8 px-2.5 text-xs"
+                          onClick={() => chooseProject(null)}
+                        >
+                          全部项目
+                        </Button>
+                        <Button
+                          className="h-8 gap-1.5 px-2.5 text-xs"
+                          onClick={() => {
+                            window.location.hash = "#/assetvault-import";
+                          }}
+                        >
+                          <Plus className="size-3.5" />
+                          导入文件
+                        </Button>
+                      </div>
                     ) : (
                       <Button
                         className="h-8 gap-1.5 px-2.5 text-xs"

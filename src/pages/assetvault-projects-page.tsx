@@ -50,6 +50,7 @@ import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 
 import { formatDateTime, shortenPath } from "@/apps/assetvault/format";
+import { focusLibraryProject } from "@/apps/assetvault/library-selection";
 import {
   assetVaultStore,
   buildProjectTree,
@@ -740,6 +741,8 @@ export function AssetVaultProjectsPage() {
                     variant="ghost"
                     className="h-7 px-2 text-xs"
                     onClick={() => {
+                      // 带上当前项目：素材库下拉会选中它，列表直接显示该项目的资产。
+                      focusLibraryProject(selectedId);
                       window.location.hash = "#/assetvault";
                     }}
                   >
