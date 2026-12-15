@@ -8,12 +8,12 @@
 //! 所有公开函数都不加锁嵌套：需要读写的调用方自己拿 `state()` 的锁，
 //! 只有 `load()` 会在内部加锁（因此不要在持锁时调用 `load()`）。
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -25,15 +25,21 @@ use super::win;
 pub const EVENTS_CAP: usize = 4000;
 /// 日志文件保留上限。
 pub const LOGS_CAP: usize = 4000;
-/// 计划任务清单（与 settings 页的「缺失 N 个」提示对应）。
-pub const TASK_DEFS: &[(&str, &str)] = &[("LegionAuto_Tray", "登录时启动 LegionAuto 托盘")];
 
+/// 随应用发布的默认规则。固定 ID 让升级时只补缺失项，不覆盖用户修改。
+const DEFAULT_RULES_JSON: &str = include_str!("../../defaults/legionauto-rules.json");
+/// 每版默认规则只导入一次；用户之后删除规则不会被下次启动重新加回。
+const DEFAULT_RULES_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct DefaultsFile {
+    #[serde(default)]
+    version: u32,
+}
 pub struct Inner {
     pub settings: LegionSettings,
     pub rules: Vec<LegionRule>,
     pub paused: bool,
-    pub tasks: Vec<LegionTaskState>,
-    pub tasks_at: Option<Instant>,
     /// 上一次采样看到的模式名（`None` 表示还没采过样）。
     pub last_mode: Option<String>,
     pub last_ac: Option<bool>,
@@ -46,8 +52,6 @@ impl Default for Inner {
             settings: LegionSettings::default(),
             rules: Vec::new(),
             paused: false,
-            tasks: Vec::new(),
-            tasks_at: None,
             last_mode: None,
             last_ac: None,
             last_battery: None,
@@ -97,6 +101,10 @@ pub fn state_path() -> PathBuf {
     data_dir().join("state.json")
 }
 
+fn defaults_path() -> PathBuf {
+    data_dir().join("defaults.json")
+}
+
 fn ensure_dir() -> Result<(), String> {
     fs::create_dir_all(data_dir()).map_err(|err| format!("无法创建 LegionAuto 数据目录：{err}"))
 }
@@ -119,16 +127,98 @@ pub fn load() -> Result<(), String> {
 fn load_inner() -> Result<Inner, String> {
     ensure_dir()?;
     let mut inner = Inner::default();
-    if let Some(settings) = read_json::<LegionSettings>(&settings_path()) {
+    if let Some(settings) = read_json::<LegionSettings>(&settings_path())? {
         inner.settings = clamp_settings(settings);
     }
-    if let Some(rules) = read_json::<Vec<LegionRule>>(&rules_path()) {
+    if let Some(rules) = read_json::<Vec<LegionRule>>(&rules_path())? {
         inner.rules = rules;
     }
-    if let Some(state) = read_json::<StateFile>(&state_path()) {
+    apply_default_rules_at(&mut inner.rules, &rules_path(), &defaults_path())?;
+    if let Some(state) = read_json::<StateFile>(&state_path())? {
         inner.paused = state.paused;
     }
     Ok(inner)
+}
+
+/// 只在 `defaults.json` 根本不存在（首次运行）时，按固定 ID 补齐缺失的默认规则。
+///
+/// 已有同 ID 规则完全保留，因此用户修改过的名称、开关和动作不会被覆盖。
+/// 标记文件一旦存在就视为「已导入」：后续启动（包括默认规则版本号变化）都不再补齐，
+/// 用户主动删除的默认规则不会复活。旧版本号或空版本号只把标记修复为当前版本。
+fn apply_default_rules_at(
+    rules: &mut Vec<LegionRule>,
+    rules_path: &Path,
+    marker_path: &Path,
+) -> Result<(), String> {
+    apply_default_rules_with_version(rules, rules_path, marker_path, DEFAULT_RULES_VERSION)
+}
+
+fn apply_default_rules_with_version(
+    rules: &mut Vec<LegionRule>,
+    rules_path: &Path,
+    marker_path: &Path,
+    current_version: u32,
+) -> Result<(), String> {
+    let marker = match fs::read_to_string(marker_path) {
+        Ok(text) => match serde_json::from_str::<DefaultsFile>(text.trim_start_matches('\u{feff}')) {
+            Ok(marker) => Some(marker),
+            Err(error) => {
+                // 标记损坏不能按“未导入”处理：那会把用户已删除的默认规则重新补回。
+                // 隔离坏文件后写回当前版本的标记，保持“只导入一次”的语义。
+                quarantine_invalid(marker_path, &error)?;
+                write_json(
+                    marker_path,
+                    &DefaultsFile {
+                        version: current_version,
+                    },
+                )?;
+                return Ok(());
+            }
+        },
+        // 只有标记文件根本不存在（首次运行）才执行导入。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("无法读取 {}：{e}", marker_path.display())),
+    };
+    // 标记存在过就永远不再导入；即使是旧版本号，也只修复标记，不按版本重放默认种子。
+    if let Some(marker) = marker {
+        if marker.version < current_version {
+            write_json(
+                marker_path,
+                &DefaultsFile {
+                    version: current_version,
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    // 规则文件已存在也说明不是首次运行（例如坏标记隔离后、重写标记前进程退出）。
+    // 此时只补写标记，不导入默认规则，避免复活用户已删除的种子。
+    if rules_path.exists() {
+        return write_json(
+            marker_path,
+            &DefaultsFile {
+                version: current_version,
+            },
+        );
+    }
+
+    let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON)
+        .map_err(|err| format!("内置默认规则格式错误：{err}"))?;
+    let existing: HashSet<String> = rules.iter().map(|rule| rule.id.clone()).collect();
+    let missing: Vec<LegionRule> = defaults
+        .into_iter()
+        .filter(|rule| !existing.contains(&rule.id))
+        .collect();
+    if !missing.is_empty() {
+        rules.extend(missing);
+        write_json(rules_path, rules)?;
+    }
+    write_json(
+        marker_path,
+        &DefaultsFile {
+            version: current_version,
+        },
+    )
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -142,13 +232,47 @@ pub fn clamp_settings(mut settings: LegionSettings) -> LegionSettings {
     settings.poll_ms = settings.poll_ms.clamp(1_000, 60_000);
     settings.history_retention_days = settings.history_retention_days.min(3650);
     settings.log_lines = settings.log_lines.clamp(20, 500);
-    settings.kbd_light_brightness = settings.kbd_light_brightness.min(3);
+    settings.kbd_light_brightness = settings.kbd_light_brightness.clamp(1, 4);
     settings
 }
 
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+fn quarantine_invalid(path: &Path, error: &serde_json::Error) -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| format!("无法识别配置文件名：{}", path.display()))?
+        .to_os_string();
+    name.push(format!(".corrupt-{stamp}"));
+    let quarantine = path.with_file_name(name);
+    fs::rename(path, &quarantine).map_err(|err| {
+        format!(
+            "配置格式错误且无法隔离原文件 {}：{err}（解析错误：{error}）",
+            path.display()
+        )
+    })?;
+    log::warn!(
+        "LegionAuto 配置 {} 无法解析，已隔离为 {}：{error}",
+        path.display(),
+        quarantine.display()
+    );
+    Ok(())
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                quarantine_invalid(path, &error)?;
+                Ok(None)
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("无法读取 {}：{e}", path.display())),
+    }
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
@@ -334,32 +458,6 @@ pub fn prune_events(days: u64) -> Result<usize, String> {
     Ok(removed)
 }
 
-pub fn task_exists(name: &str) -> bool {
-    match win::run_command("schtasks.exe", &["/query", "/tn", name], true) {
-        Some((code, _)) => code == 0,
-        None => false,
-    }
-}
-
-/// 刷新计划任务状态；30 秒内复用上次结果，避免每次 status 都起子进程。
-pub fn refresh_tasks(st: &mut Inner, force: bool) {
-    let fresh = !force
-        && !st.tasks.is_empty()
-        && matches!(st.tasks_at, Some(at) if at.elapsed().as_secs() < 30);
-    if fresh {
-        return;
-    }
-    st.tasks = TASK_DEFS
-        .iter()
-        .map(|(name, label)| LegionTaskState {
-            name: (*name).to_string(),
-            label: (*label).to_string(),
-            exists: task_exists(name),
-        })
-        .collect();
-    st.tasks_at = Some(Instant::now());
-}
-
 pub fn data_dir_string() -> String {
     data_dir().display().to_string()
 }
@@ -380,7 +478,7 @@ mod tests {
         assert_eq!(clamped.poll_ms, 1_000);
         assert_eq!(clamped.history_retention_days, 3_650);
         assert_eq!(clamped.log_lines, 20);
-        assert_eq!(clamped.kbd_light_brightness, 3);
+        assert_eq!(clamped.kbd_light_brightness, 4);
     }
 
     #[test]
@@ -434,6 +532,198 @@ mod tests {
         trim_jsonl(&path, 3).unwrap();
         let rest: Vec<String> = read_jsonl(&path, 0);
         assert_eq!(rest, vec!["line-7", "line-8", "line-9"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_json_is_quarantined_instead_of_blocking_startup() {
+        let dir = std::env::temp_dir().join(format!("legionauto-corrupt-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ invalid json").unwrap();
+
+        let value = read_json::<LegionSettings>(&path).unwrap();
+        assert!(value.is_none());
+        assert!(!path.exists());
+        let quarantined: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(quarantined.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundled_default_rules_are_stable_and_public() {
+        let rules: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+        let ids: HashSet<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(rules.len(), 4);
+        assert_eq!(ids.len(), 4);
+        assert!(rules.iter().all(|rule| rule.enabled));
+        assert!(rules.iter().all(|rule| rule.last_hit_at.is_none()));
+        let triggers: Vec<TriggerId> = rules.iter().map(|rule| rule.trigger).collect();
+        assert!(triggers.contains(&TriggerId::SessionLock));
+        assert!(triggers.contains(&TriggerId::SessionUnlock));
+    }
+
+    #[test]
+    fn default_rules_merge_once_without_overwriting_or_reviving() {
+        let dir = std::env::temp_dir().join(format!("legionauto-defaults-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let rules_path = dir.join("rules.json");
+        let marker_path = dir.join("defaults.json");
+        let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+
+        let mut edited = defaults[0].clone();
+        edited.name = "用户修改后的规则".into();
+        edited.enabled = false;
+        let mut custom = defaults[0].clone();
+        custom.id = "custom-rule".into();
+        custom.name = "用户自己的规则".into();
+        let mut rules = vec![edited, custom];
+
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert_eq!(rules.len(), 5);
+        assert_eq!(rules[0].name, "用户修改后的规则");
+        assert!(!rules[0].enabled);
+        assert!(rules.iter().any(|rule| rule.id == "custom-rule"));
+        assert_eq!(
+            read_json::<Vec<LegionRule>>(&rules_path).unwrap().unwrap().len(),
+            5
+        );
+
+        rules.retain(|rule| rule.id != defaults[1].id);
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert!(rules.iter().all(|rule| rule.id != defaults[1].id));
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            DEFAULT_RULES_VERSION
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_defaults_marker_does_not_revive_deleted_default_rules() {
+        let dir =
+            std::env::temp_dir().join(format!("legionauto-defaults-corrupt-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let rules_path = dir.join("rules.json");
+        let marker_path = dir.join("defaults.json");
+        let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+
+        let mut rules: Vec<LegionRule> = Vec::new();
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert_eq!(rules.len(), 4);
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            DEFAULT_RULES_VERSION
+        );
+
+        // 用户删除一条默认规则并落盘，随后标记文件损坏。
+        rules.retain(|rule| rule.id != defaults[1].id);
+        write_json(&rules_path, &rules).unwrap();
+        fs::write(&marker_path, "{ not valid json").unwrap();
+        let before = fs::read_to_string(&rules_path).unwrap();
+
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+
+        // 缺失的默认规则不能复活，规则文件也不应被重写。
+        assert!(rules.iter().all(|rule| rule.id != defaults[1].id));
+        assert_eq!(rules.len(), 3);
+        assert_eq!(fs::read_to_string(&rules_path).unwrap(), before);
+        // 坏标记被隔离并保留，标记本身修复为已导入版本。
+        assert!(marker_path.exists());
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            DEFAULT_RULES_VERSION
+        );
+        let quarantined = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(quarantined, 1);
+
+        // 再次运行仍然不会复活。
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert_eq!(rules.len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_marker_never_reimports_deleted_defaults_after_version_bump() {
+        let dir =
+            std::env::temp_dir().join(format!("legionauto-defaults-bump-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let rules_path = dir.join("rules.json");
+        let marker_path = dir.join("defaults.json");
+        let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+        let mut rules = defaults.clone();
+        rules.remove(1);
+        write_json(&rules_path, &rules).unwrap();
+        fs::write(&marker_path, r#"{"version":1}"#).unwrap();
+        let before = fs::read_to_string(&rules_path).unwrap();
+
+        // 模拟将来默认规则版本升到 2：已导入过的用户仍不能补回被删除的默认规则。
+        apply_default_rules_with_version(&mut rules, &rules_path, &marker_path, 2).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|rule| rule.id != defaults[1].id));
+        assert_eq!(fs::read_to_string(&rules_path).unwrap(), before);
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            2
+        );
+        apply_default_rules_with_version(&mut rules, &rules_path, &marker_path, 2).unwrap();
+        assert_eq!(rules.len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn versionless_existing_marker_is_repaired_without_importing_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("legionauto-defaults-v0-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let rules_path = dir.join("rules.json");
+        let marker_path = dir.join("defaults.json");
+        fs::write(&marker_path, "{}").unwrap();
+
+        let mut rules: Vec<LegionRule> = Vec::new();
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert!(rules.is_empty(), "可解析的空标记不能触发默认规则导入");
+        assert!(!rules_path.exists(), "不应写 rules.json");
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            DEFAULT_RULES_VERSION
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_marker_with_existing_rules_does_not_import_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("legionauto-defaults-nomarker-{}", win::now_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let rules_path = dir.join("rules.json");
+        let marker_path = dir.join("defaults.json");
+        let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+        let mut rules = defaults.clone();
+        rules.remove(1);
+        write_json(&rules_path, &rules).unwrap();
+        let before = fs::read_to_string(&rules_path).unwrap();
+
+        // 模拟坏标记已隔离但新标记尚未写入的崩溃窗口：现有规则文件证明并非首次运行。
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|rule| rule.id != defaults[1].id));
+        assert_eq!(fs::read_to_string(&rules_path).unwrap(), before);
+
+        apply_default_rules_at(&mut rules, &rules_path, &marker_path).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            read_json::<DefaultsFile>(&marker_path).unwrap().unwrap().version,
+            DEFAULT_RULES_VERSION
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

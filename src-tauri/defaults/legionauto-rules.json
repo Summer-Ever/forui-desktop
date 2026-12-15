@@ -1,0 +1,66 @@
+[
+  {
+    "id": "8a68a914-9429-4563-9558-fe60f2291e63",
+    "name": "锁屏时切到安静模式",
+    "enabled": true,
+    "trigger": "session-lock",
+    "exclusive": false,
+    "runOnStartup": false,
+    "note": "",
+    "actions": [
+      {
+        "type": "power-mode",
+        "mode": "quiet"
+      }
+    ],
+    "lastHitAt": null
+  },
+  {
+    "id": "e9214b70-e887-4af9-bdd6-831e4c303945",
+    "name": "解锁切到野兽模式",
+    "enabled": true,
+    "trigger": "session-unlock",
+    "exclusive": false,
+    "runOnStartup": false,
+    "note": "",
+    "actions": [
+      {
+        "type": "power-mode",
+        "mode": "performance"
+      }
+    ],
+    "lastHitAt": null
+  },
+  {
+    "id": "96b91e7d-d388-4762-b689-b9bdab838b18",
+    "name": "锁屏关闭外接键盘灯",
+    "enabled": true,
+    "trigger": "session-lock",
+    "exclusive": false,
+    "runOnStartup": false,
+    "note": "通过本机 KbdLightService 控制 IoT 外接键盘",
+    "actions": [
+      {
+        "type": "kbd-light",
+        "on": false
+      }
+    ],
+    "lastHitAt": null
+  },
+  {
+    "id": "172ca5e9-1cc2-46ab-a4b6-f7884923acd2",
+    "name": "解锁开启外接键盘灯",
+    "enabled": true,
+    "trigger": "session-unlock",
+    "exclusive": false,
+    "runOnStartup": false,
+    "note": "通过本机 KbdLightService 控制 IoT 外接键盘",
+    "actions": [
+      {
+        "type": "kbd-light",
+        "on": true
+      }
+    ],
+    "lastHitAt": null
+  }
+]

@@ -46,10 +46,8 @@ import {
   patchLegionSettings,
   pruneLegionHistory,
   refreshLegion,
-  registerLegionTasks,
   setLegionElevated,
   setLegionPaused,
-  unregisterLegionTasks,
   useLegion,
   useLegionPolling,
 } from "@/apps/legion";
@@ -61,7 +59,7 @@ const RETENTION_OPTIONS = [
   { value: "0", label: "永久" },
 ] as const;
 
-const LOG_LINE_OPTIONS = ["100", "200", "400", "800"] as const;
+const LOG_LINE_OPTIONS = ["100", "200", "400", "500"] as const;
 
 const POLL_MIN_SECONDS = 2;
 const POLL_MAX_SECONDS = 60;
@@ -82,17 +80,15 @@ export function LegionSettingsPage() {
 
   const pollSeconds = Math.round((settings?.pollMs ?? 5000) / 1000);
   const pollValue = pollDraft ?? pollSeconds;
-  const brightness = brightnessDraft ?? settings?.kbdLightBrightness ?? 2;
+  const brightness = brightnessDraft ?? settings?.kbdLightBrightness ?? 3;
   const autoRunning = status ? !status.paused : false;
   const busy = pending !== null;
-
-  const missingTasks = (status?.tasks ?? []).filter((task) => !task.exists);
 
   return (
     <div className="page-pad h-full overflow-y-auto">
       <SectionHeader
         title="LegionAuto 设置"
-        subtitle="开机常驻、轮询节奏、历史保留与维护诊断 —— 对应源程序的 settings.json 字段。"
+        subtitle="管理登录启动、采样间隔与历史记录。"
         trailing={
           <>
             <Badge variant={source === "native" ? "secondary" : "outline"}>
@@ -120,27 +116,13 @@ export function LegionSettingsPage() {
         <div className="flex min-w-0 flex-col gap-5">
           <TileGroup
             label="启动与后台"
-            description="源程序靠 TrayApp 常驻 + 计划任务在锁屏/登录/电源事件时跑一次性命令"
+            description="锁屏和解锁由 Windows 通知，插拔电源由记录器检测。"
           >
             <Tile
               icon={<Power />}
-              title="开机常驻托盘"
-              subtitle="登录 Windows 后自动拉起 LegionAuto 托盘（对应 legion_tasks_register）"
-              details={
-                <span className="text-xs text-muted-foreground">
-                  与基座「设置 → 开机自启」是两套：这里只管 LegionAuto 自身
-                </span>
-              }
-              suffix={
-                <Switch
-                  aria-label="开机常驻托盘"
-                  checked={settings?.autostartTray ?? false}
-                  disabled={!settings || pending === "settings"}
-                  onCheckedChange={(checked) =>
-                    void patchLegionSettings({ autostartTray: checked })
-                  }
-                />
-              }
+              title="登录时启动 Tenon"
+              subtitle="在应用设置中开启自启，登录时触发登录规则。静默启动可让主窗口留在托盘。"
+              suffix={<Button variant="outline" size="sm" onClick={() => { window.location.hash = hashForRoute("/settings"); }}>打开应用设置</Button>}
             />
             <Tile
               icon={<Activity />}
@@ -168,7 +150,7 @@ export function LegionSettingsPage() {
               subtitle="暂停后规则仍保留，但锁屏/电源事件不再触发任何动作"
               details={
                 <span className="text-xs text-muted-foreground">
-                  等价于源程序的 paused 标记文件；恢复后不会补跑暂停期间的事件
+                  暂停期间停止执行自动规则。
                 </span>
               }
               suffix={
@@ -183,7 +165,7 @@ export function LegionSettingsPage() {
             <Tile
               icon={<ShieldAlert />}
               title="管理员权限"
-              subtitle="写 SmartFanMode 需要管理员令牌，未提权时只能读缓存值"
+              subtitle="仅切换性能模式需要管理员；普通启动不请求 UAC"
               details={
                 status?.elevated ? (
                   <Badge variant="secondary" className="gap-1">
@@ -204,7 +186,7 @@ export function LegionSettingsPage() {
                   disabled={busy || status?.elevated === true}
                   onClick={() => void setLegionElevated()}
                 >
-                  如何提权
+                  以管理员身份重启
                 </Button>
               }
             />
@@ -255,14 +237,14 @@ export function LegionSettingsPage() {
                 <Badge variant="outline">{KBD_BRIGHTNESS_LABELS[brightness] ?? "关"}</Badge>
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                开机时套用的键盘灯亮度；源程序只控制 iot_driver 开关，亮度档位是移植层模型。
+                自动规则开启外接键盘灯时使用此亮度。
               </p>
               <div className="mt-4 flex items-center gap-3">
                 <Slider
                   aria-label="键盘灯默认亮度"
                   value={[brightness]}
-                  min={0}
-                  max={3}
+                  min={1}
+                  max={4}
                   step={1}
                   disabled={!settings || pending === "settings"}
                   onValueChange={(next) => setBrightnessDraft(next[0] ?? 0)}
@@ -354,7 +336,7 @@ export function LegionSettingsPage() {
                   </Button>
                 </div>
                 <span className="text-xs leading-relaxed text-muted-foreground">
-                  源程序默认 %LOCALAPPDATA%\LegionAuto，可用环境变量 LEGIONAUTO_DATA_DIR 覆盖。
+                  当前实际数据目录见上方只读字段；目录打开与 CSV 导出入口当前禁用，完整路径可手工复制。
                 </span>
               </div>
             </div>
@@ -413,40 +395,8 @@ export function LegionSettingsPage() {
                 <Wrench className="size-4 text-muted-foreground" />
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                源程序最多注册 8 个计划任务：6 个基础任务（锁屏/解锁/登录/电源变化 + 记录器 + 托盘）、按需面板、以及可选键盘灯驱动；接线后这里显示真实注册状态。缺失 {missingTasks.length} 个。
+                锁屏和解锁监听{!status ? "正在检查" : status.capabilities.sessionTriggers ? "已就绪" : "不可用"}。保持 Tenon 运行即可接收事件，无需额外注册计划任务。
               </p>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {(status?.tasks ?? []).map((task) => (
-                  <Badge key={task.name} variant={task.exists ? "secondary" : "outline"}>
-                    {task.label}
-                    {task.exists ? " · 已注册" : " · 缺失"}
-                  </Badge>
-                ))}
-                {status ? null : <Badge variant="outline">读取中…</Badge>}
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  className="gap-1.5"
-                  disabled={busy}
-                  onClick={() => void registerLegionTasks()}
-                >
-                  <CircleCheck className="size-3.5" />
-                  注册计划任务
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5"
-                  disabled={busy}
-                  onClick={() => void unregisterLegionTasks()}
-                >
-                  <Trash2 className="size-3.5" />
-                  卸载计划任务
-                </Button>
-              </div>
 
               <div className="mt-4 flex flex-col gap-1 border-t border-border pt-3">
                 <div className="flex items-center justify-between gap-3">
@@ -469,12 +419,6 @@ export function LegionSettingsPage() {
         </div>
       </div>
 
-      <Alert
-        className="mt-5"
-        variant="info"
-        title="这些开关等后端接线后才会真正生效"
-        description="页面已经按 legion_* 命令契约写好调用与降级：命令缺失时自动落到模拟层并在顶部标注「模拟数据」，不会白屏。"
-      />
     </div>
   );
 }

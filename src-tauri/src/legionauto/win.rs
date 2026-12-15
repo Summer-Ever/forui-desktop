@@ -5,8 +5,6 @@
 //! 读不到就返回 None，由上层如实展示「不可用」，不猜值。
 
 use std::ffi::c_void;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND};
@@ -22,9 +20,6 @@ use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
 };
-
-/// 子进程用 CREATE_NO_WINDOW，避免顺带弹出控制台窗口。
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -193,29 +188,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
-/// 静默执行子进程（不弹窗），返回 (退出码, stderr+stdout 摘要)。
-/// 只用于 schtasks 与规则里的 `run` 动作；采样路径不依赖子进程。
-pub fn run_command(command: &str, args: &[&str], wait: bool) -> Option<(i32, String)> {
-    let mut cmd = Command::new(command);
-    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
-    if !wait {
-        match cmd.spawn() {
-            Ok(_) => Some((0, String::new())),
-            Err(err) => Some((-1, err.to_string())),
-        }
-    } else {
-        match cmd.output() {
-            Ok(output) => {
-                let code = output.status.code().unwrap_or(-1);
-                let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-                text.push_str(&String::from_utf8_lossy(&output.stderr));
-                Some((code, text.trim().to_string()))
-            }
-            Err(err) => Some((-1, err.to_string())),
-        }
-    }
 }
 
 #[cfg(test)]

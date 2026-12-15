@@ -1,0 +1,326 @@
+//! 单实例与显式提权重启。
+//!
+//! 这里不把「看见已有实例」等同于「直接退出」：第二次启动通过本会话的
+//! 命名事件唤醒已有窗口，普通权限启动器与管理员实例之间也不需要开放
+//! 任意命令通道。事件只承载一个固定信号，不携带路径或参数。
+//! `--elevated-restart` 由 LegionAuto 的显式 UAC 按钮使用；旧实例先退出并
+//! 释放事件，新实例短暂等待后接管，避免两个 WebView 同时写同一份数据。
+
+#[cfg(windows)]
+use std::sync::atomic::{AtomicIsize, Ordering};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS};
+#[cfg(windows)]
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+#[cfg(windows)]
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+#[cfg(windows)]
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+};
+
+#[cfg(windows)]
+const ACTIVATION_NAME: &str = "Local\\Tenon.SingleInstance.Activate.v1";
+#[cfg(windows)]
+const READY_NAME: &str = "Local\\Tenon.SingleInstance.ElevatedReady.v1";
+#[cfg(windows)]
+const SYNCHRONIZE: u32 = 0x0010_0000;
+#[cfg(windows)]
+const WAIT_OBJECT_0: u32 = 0;
+#[cfg(windows)]
+const INFINITE: u32 = u32::MAX;
+
+#[cfg(windows)]
+static ACTIVATION_EVENT: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(windows)]
+struct EventSecurity {
+    descriptor: PSECURITY_DESCRIPTOR,
+    attributes: SECURITY_ATTRIBUTES,
+}
+
+#[cfg(windows)]
+impl Drop for EventSecurity {
+    fn drop(&mut self) {
+        if !self.descriptor.is_null() {
+            unsafe { LocalFree(self.descriptor as *mut std::ffi::c_void) };
+        }
+    }
+}
+
+/// 命名事件默认带创建者的完整性标签，管理员实例创建的 High 标签会把普通
+/// 权限启动器挡在 OpenEvent 之外。显式给会话内事件低标签和写权限，确保
+/// 普通双击能唤起管理员窗口；事件本身不承载路径或参数。
+#[cfg(windows)]
+fn event_security() -> Option<EventSecurity> {
+    let sddl = wide("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut())
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(EventSecurity {
+        descriptor,
+        attributes: SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor as *mut std::ffi::c_void,
+            bInheritHandle: 0,
+        },
+    })
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+fn permit_foreground() {
+    // 只允许本进程刚触发的窗口激活；不改变令牌、不传入可执行路径。
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX) };
+}
+
+#[cfg(windows)]
+fn signal_handle(handle: *mut std::ffi::c_void) {
+    permit_foreground();
+    unsafe { SetEvent(handle) };
+}
+
+/// 通知已存在的实例显示窗口。无实例（或对象不可用）时返回 false。
+#[cfg(windows)]
+pub fn signal_existing() -> bool {
+    let name = wide(ACTIVATION_NAME);
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    signal_handle(handle);
+    unsafe { CloseHandle(handle) };
+    true
+}
+
+#[cfg(windows)]
+fn create_event(name: &str, manual: bool) -> Result<(windows_sys::Win32::Foundation::HANDLE, bool), u32> {
+    let security = event_security().ok_or_else(|| unsafe { GetLastError() })?;
+    let name = wide(name);
+    let handle = unsafe {
+        CreateEventW(&security.attributes, manual as i32, 0, name.as_ptr())
+    };
+    if handle.is_null() {
+        return Err(unsafe { GetLastError() });
+    }
+    let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    Ok((handle, exists))
+}
+
+#[cfg(windows)]
+fn claim_named(name: &str, takeover_after: Option<Duration>) -> bool {
+    let started = Instant::now();
+    loop {
+        match create_event(name, false) {
+            Ok((handle, false)) => {
+                let old = ACTIVATION_EVENT.swap(handle as isize, Ordering::AcqRel);
+                if old != 0 {
+                    unsafe { CloseHandle(old as *mut std::ffi::c_void) };
+                }
+                return true;
+            }
+            Ok((handle, true)) => {
+                if takeover_after.is_none() {
+                    // 普通二次启动只负责唤起已有窗口，绝不抢占它的事件或数据目录。
+                    signal_handle(handle);
+                    unsafe { CloseHandle(handle) };
+                    return false;
+                }
+                // 接管模式：旧实例收到退出请求后关闭句柄；短暂重试，不向旧实例
+                // 提前发激活信号，否则旧实例可能在退出前把窗口重新显示出来。
+                unsafe { CloseHandle(handle) };
+                if started.elapsed() >= takeover_after.unwrap_or_default() {
+                    eprintln!("[forui] instance: 等待前一个实例退出超时");
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(code) => {
+                // 没有可靠事件时宁可由操作系统拒绝第二个进程，也不能悄悄开双实例。
+                eprintln!("[forui] instance: CreateEventW failed ({code})");
+                return false;
+            }
+        }
+    }
+}
+
+/// 抢占主实例事件。`wait_for_previous_exit` 仅用于已经过用户授权的显式提权重启。
+#[cfg(windows)]
+pub fn claim_primary(wait_for_previous_exit: bool) -> bool {
+    claim_named(
+        ACTIVATION_NAME,
+        wait_for_previous_exit.then(|| Duration::from_secs(20)),
+    )
+}
+
+#[cfg(windows)]
+pub fn install_watcher(app: tauri::AppHandle) {
+    let raw = ACTIVATION_EVENT.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("forui-single-instance".into())
+        .spawn(move || {
+            loop {
+                let result = unsafe {
+                    WaitForSingleObject(raw as *mut std::ffi::c_void, INFINITE)
+                };
+                if result != WAIT_OBJECT_0 {
+                    eprintln!("[forui] instance: activation wait failed ({result})");
+                    break;
+                }
+                let app = app.clone();
+                let _ = app.clone().run_on_main_thread(move || {
+                    use tauri::Manager;
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false);
+                        if !hidden {
+                            let _ = win.show();
+                        }
+                        let _ = win.set_focus();
+                    }
+                });
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("[forui] instance: 无法启动激活监听线程：{err}");
+    }
+}
+
+/// 旧实例在请求 UAC 前清除上一次的接管就绪信号。
+#[cfg(windows)]
+pub fn prepare_takeover() -> Result<(), String> {
+    let (handle, _) = create_event(READY_NAME, true)
+        .map_err(|code| format!("无法准备管理员重启事件（{code}）"))?;
+    let reset = unsafe { ResetEvent(handle) };
+    unsafe { CloseHandle(handle) };
+    if reset == 0 {
+        return Err("无法重置管理员重启事件".into());
+    }
+    Ok(())
+}
+
+/// 已提权的新实例在进入接管等待前通知旧实例：UAC 流程已经成功并抵达 main。
+#[cfg(windows)]
+pub fn signal_ready() {
+    if let Ok((handle, _)) = create_event(READY_NAME, true) {
+        unsafe { SetEvent(handle) };
+        unsafe { CloseHandle(handle) };
+    }
+}
+
+/// 旧实例看到真实的新进程发出就绪信号后才退出，避免新进程尚未启动就盲退。
+#[cfg(windows)]
+pub fn wait_for_takeover(timeout: Duration) -> bool {
+    let name = wide(READY_NAME);
+    let started = Instant::now();
+    loop {
+        let handle = unsafe { OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+        if !handle.is_null() {
+            let ready = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+            unsafe { CloseHandle(handle) };
+            if ready {
+                return true;
+            }
+        }
+        if started.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// 通过 UAC 重新启动同一个已安装可执行文件；不接收任意路径/命令行参数。
+#[cfg(windows)]
+pub fn relaunch_elevated() -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let exe = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
+    prepare_takeover()?;
+    let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let args: Vec<u16> = "--elevated-restart".encode_utf16().chain(Some(0)).collect();
+    // 提权子进程不继承旧实例可能位于下载目录等位置的当前目录。
+    let mut dir = vec![0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) };
+    if len == 0 || len as usize >= dir.len() {
+        return Err("无法定位 Windows 系统目录".into());
+    }
+    dir.truncate(len as usize);
+    dir.push(0);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("runas"),
+            file.as_ptr(),
+            args.as_ptr(),
+            dir.as_ptr(),
+            1,
+        )
+    };
+    if result as isize <= 32 {
+        let code = unsafe { GetLastError() };
+        if code == 1223 {
+            return Err("已取消管理员授权".into());
+        }
+        return Err(format!("无法请求管理员权限（ShellExecuteW={}）", result as isize));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn second_claim_signals_without_becoming_primary() {
+        let name = format!("Local\\Tenon.InstanceTest.{}", std::process::id());
+        assert!(claim_named(&name, None));
+        let raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
+        assert_ne!(raw, 0);
+        let handle = raw as windows_sys::Win32::Foundation::HANDLE;
+        // 仍由测试持有原句柄时，第二次 claim 必须失败并留下激活信号。
+        assert!(!claim_named(&name, None));
+        let result = unsafe { WaitForSingleObject(handle, 0) };
+        assert_eq!(result, WAIT_OBJECT_0);
+        unsafe { CloseHandle(handle) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn takeover_retries_while_the_first_instance_is_alive() {
+        let name = format!("Local\\Tenon.TakeoverTest.{}", std::process::id());
+        assert!(claim_named(&name, None));
+        let raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
+        assert_ne!(raw, 0);
+        let handle = raw as windows_sys::Win32::Foundation::HANDLE;
+        let started = Instant::now();
+        assert!(!claim_named(&name, Some(Duration::from_millis(120))));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        unsafe { CloseHandle(handle) };
+        // 旧实例释放后，同样带接管标志的实例可以成为唯一主实例。
+        assert!(claim_named(&name, Some(Duration::from_millis(120))));
+        let new_raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
+        assert_ne!(new_raw, 0);
+        unsafe { CloseHandle(new_raw as windows_sys::Win32::Foundation::HANDLE) };
+    }
+}

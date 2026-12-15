@@ -1,85 +1,57 @@
-# 榫卯 Tenon 仓库与安装版状态核对
+# 榫卯 Tenon 仓库与 1.2.0 状态核对
 
-- 核对时间：2026-12-13 17:03–17:07（Asia/Shanghai）
-- 方式：只读核查（git 只读命令 + 文件属性/哈希 + 注册表读取）。**未 push、未打包、未安装、未改版本号**（按用户要求暂停）。
-- 主机事实：`tenon.exe` 正在运行（PID 45928，启动 15:03:40，路径 `D:\Tenon\tenon.exe`），全程未触碰。
+- 核对时间：2026-12-15（Asia/Shanghai）
+- 方式：`E:\WORK\forui_tauri` 的 git 只读核查、源码与文档交叉核对、本地单元测试与 TypeScript 类型检查。**未 commit、未 push、未打 tag、未构建或安装 1.2.0 安装包**。
+- 本文替代 2026-12-13 的旧快照；旧快照中的 HEAD、10 个未推送提交、1.0.0 安装版对照和「打包建议」均已过时，不再作为当前状态依据。
 
 ## 一、仓库状态
 
-| 仓库 | 分支 | ahead | behind | 未提交 | 未跟踪 | stash | 远端最近提交 | 远端可达性 |
-|---|---|---|---|---|---|---|---|---|
-| `E:\WORK\forui_tauri`（Tenon 桌面端） | master | **10** | 0 | 0 | 0 | 空 | `71158c1` 2026-12-13 12:11（xia） | 可达，`git ls-remote` 退出码 0 |
-| `E:\WORK\forui_impose`（拼版独立发行） | master | 0 | 0 | 0 | 0 | 空 | `9d87031` 2026-12-13 13:31 | 可达，tag `v1.0.0` 已在远端 |
+- 分支 `master`，HEAD `a19d6cc`（2026-12-13 18:43:06 +0800，`fix: 关于页版本号从 1.1.1 动态读取`）。
+- `origin/master...HEAD` 为 `0  0`，没有未推送或未拉取提交；已有最新 tag 为 `v1.1.1`，**没有 `v1.2.0` tag**。
+- 工作区不干净：`git status --porcelain` 显示已跟踪文件修改 32 个、未跟踪条目 10 个。改动集中在启动/权限（`main.rs`、`instance.rs`、`lib.rs`、`Cargo.toml`）、LegionAuto（`legionauto/*`、前端 legion 页面与 store）、TunnelDeck 加固、版本号 1.2.0 与文档。
+- 新增未跟踪成果包括 `src-tauri/src/instance.rs`、`src-tauri/src/legionauto/kbd.rs`、`src-tauri/defaults/`、`docs/INSTALL.md`、`CHANGELOG.md`、`scripts/check-legion-history-day.mjs`、`integrations/`、`AGENTS.md`。不要用 `git clean` 或覆盖式检出，否则会丢失这些未提交成果。
 
-- 主仓 remote：`https://github.com/Summer-Ever/forui-desktop.git`；本地 HEAD：`f07bc68`（13:57:25 提交）；`origin/master` 引用更新于 12:15:36（reflog「update by push」，即 12:15 那次推送之后就再没推过）。
-- 远端 master 头部 `71158c1` 是 HEAD 的祖先（`merge-base --is-ancestor` 退出码 0），`rev-list --left-right --count origin/master...HEAD` = `0  10` → **纯 ahead，无分歧，可直接 fast-forward push**。
-- 工作区干净：先前记录在案的 19 项 TunnelDeck WIP 已全部落到 `f07bc68` 里，没有遗留未提交改动，也没有 stash。
-- 未推送提交时间窗：12:33 → 13:57（下午这批 Tenon 改名/图标/导航/拆分/TunnelDeck 工作全部只在本地）。
+## 二、本次已落地并核对的行为
 
-### 10 个未推送提交（新→旧）
+| 模块 | 状态 | 核对依据与说明 |
+|---|---|---|
+| M1 历史页按日切换 | 已实现、已测 | `src/apps/legion/store.ts` 的 `setLegionDay` 只从已加载事件中筛出所选本地日期并派生统计，日期切换保留其它日期已有事件、不反向重算。`src/pages/legion-history-page.tsx` 使用按日筛选后的行。`npm run test:legion-history-day` 通过；`npm run typecheck` 退出码 0。 |
+| M2 默认规则一次性导入 | 已实现、已测 | `src-tauri/src/legionauto/store.rs`：标记缺失且规则文件缺失才首次导入；隔离损坏标记后写回当前版本标记、不重放；可解析的旧标记只升级版本；`rules.json` 已存在而标记缺失时只补写标记。新增三个针对性测试，原始 `legionauto::` 测试通过。 |
+| PowerShell 路径解析 | 已实现、已测 | `src-tauri/src/legionauto/vendor.rs` 通过 `GetSystemDirectoryW` 获取 Windows 系统目录并定位 `WindowsPowerShell\v1.0\powershell.exe`，不信任 `SystemRoot`；对应单测在 `cargo test --lib` 中通过。 |
+| 管理员权限 | 源码已核对 | `main.rs` 默认不请求 UAC；`legionauto/commands.rs::legion_relaunch_elevated` 只在用户点击按钮后调用 `instance::relaunch_elevated()`；`legionauto/win.rs::is_elevated` 控制状态提示。 |
+| 自启与静默 | 源码已核对 | `lib.rs` 的 `autostart_enabled` / `set_autostart_reg` 仍写 HKCU `Run` 值 `Tenon`：`"<exe>" --autostart`；`--autostart` 参与 `tray_only` 隐藏判断并触发一次 `TriggerId::Logon`。`tunneldeck/login_item.rs` 独立写 `ForuiDesktop`：`"<exe>" --tray`。两者均为中等权限。 |
+| 单实例与显式提权重启 | 源码已核对 | `instance.rs` 使用 `Local\Tenon.SingleInstance.Activate.v1` 自动复位命名事件；普通二次启动发信号并退出，已有实例恢复/聚焦，`FORUI_HIDDEN=1` 时不 `show()`；`--elevated-restart` 最多等 20 秒接管；旧进程在 UAC 同意后约 800ms 退出。 |
+| 管理员模式下的 TunnelDeck | 源码已核对（主管继续加固） | `tunneldeck/commands.rs::start_impl` 在提权时拒绝启动；`runtime.rs` 的 `launch_tunnels` / `note_exit` 不自动启动或重连；`detect.rs::probe_version` 在提权时不执行 cloudflared。普通权限不受影响。 |
+| 文档 | 已校准到当前源码 | `README.md`、`docs/INSTALL.md`、`CHANGELOG.md`、本文件均已删除「待校准」「计划任务登录自启」「启动自动提权」「互斥体」等旧描述，统一为中等权限启动、HKCU `Run` 双值、命名事件单实例、显式 UAC 重启与管理员模式 TunnelDeck 限制。 |
 
-| # | 提交 | 时间 | 摘要 | 改动量 | 主要内容 / 影响 |
-|---|---|---|---|---|---|
-| 1 | `f07bc68` | 13:57 | fix(tunneldeck): 受管 PID 持久化 + 启动去重 + 退出清理 + 遗留进程分级与一键清理 | 16 files, +1392/−82 | 新增 `src-tauri/src/tunneldeck/managed.rs`(639行)；受管进程可持久化、重复启动去重、退出清理、遗留进程分级与一键清理；前端 tunnels/settings 页与 tauri-backend 适配 |
-| 2 | `43adefc` | 13:39 | fix(brand): 侧栏品牌块改用 Tenon 应用图标 | 2 files, +13/−3 | 新增 `src/assets/tenon-app-icon.png`，侧栏品牌块换成应用图标 |
-| 3 | `ee69318` | 13:35 | refactor: 拼版独立为 forui-impose，主仓收敛为单 edition | 55 files, +45/−4747 | 删除主仓内拼版引擎/页面/`tauri.impose.conf.json`/`page-modules.impose`，主仓变单 edition |
-| 4 | `805dd78` | 13:20 | fix(brand): 侧栏品牌块去掉副标题 | 3 files, +3/−7 | 侧栏只留图标 + “Tenon 榫卯”；`APP_SUBTITLE` 主应用不再渲染 |
-| 5 | `dc0dcf5` | 13:09 | docs: 写明从 Forui Desktop 升级需先卸载旧版 | 1 file, +6 | 仅 README 升级说明（数据目录保留） |
-| 6 | `3ba1cc5` | 13:08 | feat(brand): 改名 Tenon 榫卯 / Tenon Impose | 19 files, +39/−40 | 窗口标题、安装器、界面文案统一改名；`index.html`、`tauri.conf.json`、nsis hooks |
-| 7 | `acf474e` | 13:08 | feat(icons): Tenon 榫卯磁贴图标全套 + 主题感知托盘 | 23 files, +84/−10 | 全套图标替换 + 主题感知托盘（含 Cargo 依赖调整） |
-| 8 | `74a7703` | 13:06 | feat(nav): 侧栏应用改为手风琴 | 2 files, +110/−50 | 侧栏应用展开态由当前路由推导 |
-| 9 | `165d5e4` | 12:49 | fix(ui): 去掉页头右侧 116px 预留、项目详情短元信息合并一行 | 2 files, +42/−11 | 布局修正 |
-| 10 | `7eac697` | 12:33 | fix(assetvault-projects): 表单抽屉容器 0 高被裁 | 2 files, +12/−3 | 修「新建项目」按钮点不到的阻塞 bug |
+## 三、默认规则与损坏恢复的准确语义
 
-## 二、安装版本对照
+- `rules.json` 与 `defaults.json` **均不存在**：按固定 ID 一次性追加缺少的默认规则，写入 `defaults.json` 为 `{"version":1}`；已有同 ID 规则不覆盖，用户其它规则不动。
+- `defaults.json` 可解析：只把旧版本或 `version: 0` 的标记升级为当前版本，不导入任何默认规则。
+- `defaults.json` 损坏：原文件隔离为 `defaults.json.corrupt-<Unix 毫秒>`，立即写回当前版本标记；**不重放默认规则，不改 `rules.json`，用户删除的默认种子不复活**。
+- `defaults.json` 缺失但 `rules.json` 已存在：只补写当前版本标记，不导入默认规则。
+- 只有 `defaults.json` 与 `rules.json` 都不存在才重新首次导入；因此升级恢复时必须保留用户规则，不能把两文件同时删除。
 
-| 安装路径 | 产品名 / 文件版本 | 构建时刻（PE TimeDateStamp） | 大小 / SHA256（前16） | 仓库版本 | 最近打包时间 | 是否最新 |
-|---|---|---|---|---|---|---|
-| `D:\Tenon`（**当前在用，进程 45928 运行中**） | Tenon / 1.0.0 | 2026-12-13 13:00:19 | 12.15 MB / `E244539AD151080D` | tauri.conf 1.0.0，HEAD `f07bc68` | 安装器 13:40:38，最新构建 13:56:17 | **否** |
-| `D:\Forui Desktop`（旧版，未运行） | Forui Desktop / 1.0.0 | 2026-12-13 01:41:44 | 10.58 MB / `0D73DD8AB821C913` | 同上 | — | **否（改名前的旧包）** |
-| 本机构建产物 `src-tauri\target\release\tenon.exe` | Tenon / 1.0.0 | 2026-12-13 13:56:17 | 12.26 MB / `6400BF2000A3EB58` | HEAD | — | 是（仅裸 exe，无安装器） |
-| 安装包 `src-tauri\target\release\bundle\nsis\Tenon_1.0.0_x64-setup.exe` | — | 2026-12-13 13:40:38 | 4.66 MB / `E28FD590EF4F8598` | 落后 HEAD 1 个提交（`f07bc68`） | — | **否** |
-| 安装包 `...\nsis\Forui Desktop_1.0.0_x64-setup.exe` | — | 2026-12-13 12:31:10 | 4.59 MB / `0EE986C63F59F9D6` | 更旧 | — | 历史产物 |
+## 四、已执行与本轮未执行的验证
 
-### 判定依据（可复核）
-
-1. **进程**：`Get-Process tenon` → PID 45928，Path `D:\Tenon\tenon.exe`，StartTime 2026-12-13 15:03:40（即用户 15:03 装的就是 `D:\Tenon` 这份）。
-2. **文件版本**：`D:\Tenon\tenon.exe` FileVersion=ProductVersion=1.0.0，ProductName=Tenon（说明改名已生效，不是 01:41 的旧包）。
-3. **构建时刻**：直接读 PE 头 TimeDateStamp = 13:00:19；与 `target\release\tenon.exe` 的 13:56:17 不同，两者 SHA256 不同、体积差 0.11 MB。
-4. **前端包不同**：从二进制中抽出内嵌资源文件名——
-   - 安装版：`index-4x9OniVb.js` / `index-F5L8fc9O.css` / `layout-fetched-CycOlElV.js` / `measure-CI6KYBWA.js` / `webview-BwKoigVQ.js` / `drag-measure-B9BxMu5f.js`
-   - 当前 dist（13:55:16 构建）与 13:56 exe：`index-B-g-coe2.js` / `index-xiy8_q0y.css` / `layout-fetched-DlLPmhKP.js` / `measure-D0qEFWFz.js` / `webview-OB0billg.js` / `drag-measure-Cdi5CTuG.js`（与 `dist\assets` 完全一致）
-   - 旧包 `D:\Forui Desktop`：`mainapp-settings.js` 这一代命名，进一步确认是改名前的产物。
-   → 安装版内嵌的是更旧的构建；本地唯一与 HEAD 源码匹配的是 13:56:17 那个裸 exe，而它**没有生成安装器**。
-5. **安装器落后**：`Tenon_1.0.0_x64-setup.exe` 13:40:38 早于 13:56:17 的 HEAD 构建，故该安装器不含 `f07bc68`（TunnelDeck 受管进程/清理那 1392 行）。
-
-### 安装版落后范围（谨慎表述）
-
-- **确定落后**：`f07bc68`（13:57 提交，对应 13:55 dist / 13:56 构建）与 `43adefc`（13:39 提交，侧栏品牌图标）——两者提交时间均晚于安装版构建时刻 13:00:19，安装版不可能包含。
-- **已确认包含**：改名 `3ba1cc5`（安装版 ProductName=Tenon）与图标 `acf474e`（安装版 exe 图标资源哈希与 HEAD 构建完全一致 `CB8A36FE…`，说明图标工作在 13:00 前已落到源码）。
-- **待验证**：`74a7703`(13:06 手风琴导航)、`165d5e4`、`805dd78`(13:20 去副标题)、`ee69318`(13:35 删拼版)——提交时间晚于构建，但作者日期 ≠ 代码落地时间，二进制内前端资源已压缩，无法逐条证实；需要重打包后目视/对比才能定论。
-
-## 三、结论（3 行内）
-
-1. **推没推**：没推。本地 `master` 领先 `origin/master` **10 个提交**（12:33–13:57 的 Tenon 改名/图标/导航/单 edition/TunnelDeck 全部只在本地），工作区干净、无分歧、远端可达；按用户要求**本次未 push**。
-2. **装的是不是最新**：不是。当前运行的 `D:\Tenon\tenon.exe` 构建于 13:00:19，内嵌前端包是旧 bundle；最新本地构建是 13:56:17（对应 HEAD），最新安装器 13:40:38 也比它旧，且缺 `f07bc68`。
-3. **要打什么包**：修完 bug、提交并决定 push 后，在 `E:\WORK\forui_tauri` 跑 `npm run tauri build`，产物 `E:\WORK\forui_tauri\src-tauri\target\release\bundle\nsis\Tenon_1.0.0_x64-setup.exe`；建议同批把版本号升到 `1.0.1`（否则文件名与注册表 DisplayVersion 仍是 1.0.0，装没装新版无法区分），并提醒用户先卸载 `Forui Desktop` / `Tenon` 旧版再装（README `dc0dcf5` 已写明）。
-
-## 四、命令与产物路径（留待确认后执行）
+已执行（2026-12-15）：
 
 ```powershell
 cd E:\WORK\forui_tauri
-npm run tauri build          # 内部执行 tauri build，bundle targets = ["nsis"]
+npm run test:legion-history-day
+npm run typecheck
+cd src-tauri
+cargo check --lib --bins
+cargo test --lib
 ```
 
-- 主程序：`E:\WORK\forui_tauri\src-tauri\target\release\tenon.exe`
-- 安装器：`E:\WORK\forui_tauri\src-tauri\target\release\bundle\nsis\Tenon_1.0.0_x64-setup.exe`（版本号不改则**覆盖同名文件**）
-- 打包前置：`npm run typecheck`（可选）、确认无未提交改动；`src-tauri\tauri.conf.json` 的 `bundle.targets=["nsis"]`、`installMode=currentUser`、`startMenuFolder=Tenon`。
-- 若要区分新旧构建：改 `src-tauri/tauri.conf.json` 的 `version`（以及 `src-tauri/Cargo.toml` 的 `version`），`package.json` 目前是占位 `0.0.0`。
+- 本轮实测结果（2026-12-15）：`npm run typecheck` 退出码 0；`npm run test:legion-history-day` 为 `4 passed, 0 failed`；`cargo check --lib --bins` 退出码 0；`cargo test --lib` 为 `96 passed; 0 failed; 3 ignored`（含 `instance::tests` 2 个、全部 LegionAuto 目标测试与 `vendor::powershell_path_uses_system_directory_and_exists`）。被忽略的 3 个为需本机服务/整机读数/本地备份的手动检查，不计入通过。
+- 未执行：`npm run tauri build`、生成 `Tenon_1.2.0_x64-setup.exe`、安装包运行、真机 UAC 同意/取消、真实登录 HKCU `Run` 自启、跨登录会话单实例、锁屏/解锁端到端、KbdLightService 真机连接。因此文档中这些行为描述的是源码实现，不是本轮真机验收结论。
+- 发布前必须补做：release 构建与安装测试；按 `docs/INSTALL.md` 第 5 节在真机核对权限、自启、单实例、默认规则隔离恢复与键盘灯限制。
 
-## 五、风险与未验证
+## 五、产物与发布注意事项
 
-- **风险**：`bundle` 里安装器与版本号都固定为 1.0.0，多次打包互相覆盖，事后无法从文件名区分；`D:\Tenon` 与 `D:\Forui Desktop` 两套并存（注册表两条卸载项，DisplayName 分别为 Tenon / Forui Desktop），重装易装错目录。
-- **风险**：`f07bc68` 的 TunnelDeck 受管进程/一键清理改动量 1392 行，且用户已报「现在有 bug」——推之前应先定位该 bug 是否在这批改动内，否则会把回归推到远端。
-- **未验证**：安装版精确对应到哪一条提交（前端资源压缩，只能按构建时刻与资源文件名判定新旧）；`D:\Tenon` 安装来源是哪个安装器文件（13:40 的安装器已覆盖同名旧文件，无法回溯，仅能由 exe 内嵌包与 13:00 构建时刻推断）。
-- **未执行**：push、打包、安装、版本号改动、任何应用重启（均按用户要求暂停）。
+- 如果后续执行 `npm run tauri build`，预期产物路径为 `E:\WORK\forui_tauri\src-tauri\target\release\bundle\nsis\Tenon_1.2.0_x64-setup.exe`；本轮没有生成或验证该产物，不能把本机旧版 `D:\Tenon` 或旧 `Tenon_1.0.0_x64-setup.exe` 当成本轮成果。
+- 版本号已统一为 `1.2.0`（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`Cargo.lock`、`src-tauri/tauri.conf.json`）。
+- 正式发布前须由用户明确授权 commit、打 tag、push 和分发；本轮未做任何一项。
+- 未验证风险：管理员 UAC 取消分支的实际提示文本取决于 `ShellExecuteW`/`GetLastError` 的平台返回值；本轮仅按源码确认取消或失败时不会退出旧窗口。TunnelDeck 管理员模式加固仍由主管收尾，若最终代码再变，文档需同步复核。

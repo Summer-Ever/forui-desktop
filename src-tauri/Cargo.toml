@@ -1,6 +1,6 @@
 [package]
 name = "forui_tauri"
-version = "1.1.1"
+version = "1.2.0"
 description = "Tenon 榫卯 — Tauri 2 + React desktop suite"
 authors = ["you"]
 license = ""
@@ -23,15 +23,18 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
 tauri-plugin-log = "2"
-tauri-plugin-single-instance = "2"
 
 # LegionAuto 的电源/电量读数直接走 Win32（GetSystemPowerStatus / RegGetValueW），
 # 避免每次采样起 powershell 或 WMI 查询进程。只用 windows-sys 的裸 FFI。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

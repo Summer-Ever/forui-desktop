@@ -115,10 +115,19 @@ export function showLegionHint(text: string, tone: LegionHintTone = "ok"): void 
 }
 
 let inFlight: Promise<void> | null = null;
+let settingsRevision = 0;
+let savingSettings = false;
+let lastToday = dayKeyOf();
 
 /** 拉全量快照：设置优先（日志行数依赖它），其余并行。 */
 export function refreshLegion(): Promise<void> {
   if (inFlight) return inFlight;
+  const today = dayKeyOf();
+  if (today !== lastToday && snapshot.day === lastToday) {
+    update({ day: today, stats: null });
+  }
+  lastToday = today;
+  const revision = settingsRevision;
   const firstLoad = snapshot.status === null;
   update(firstLoad ? { loading: true, error: null } : { refreshing: true, error: null });
 
@@ -134,7 +143,7 @@ export function refreshLegion(): Promise<void> {
         api.legionLogTail(Math.max(20, Math.min(settings.logLines, 500))),
       ]);
       update({
-        settings,
+        ...(revision === settingsRevision && !savingSettings ? { settings } : {}),
         status,
         rules,
         events,
@@ -176,8 +185,12 @@ async function perform(
     log("error", "LegionAuto", `${key} 失败：${message}`);
     return { ok: false, detail: message };
   } finally {
-    update({ pending: null });
-    if (options.refresh !== false) await refreshLegion();
+    if (snapshot.pending === key) update({ pending: null });
+    if (options.refresh !== false) {
+      // An older poll may already have read the rules before this write.
+      if (inFlight) await inFlight;
+      await refreshLegion();
+    }
   }
 }
 
@@ -194,17 +207,18 @@ export function setLegionKbdLight(on: boolean, brightness: number): Promise<Legi
 }
 
 /**
- * 提权不是命令能完成的事：原生模式下权限由进程令牌决定。
- * 这里只给出可执行的做法，不假装已经重启/提权成功。
+ * 默认保持中等完整性；只有用户明确操作时才请求 UAC，并重启自己接管
+ * 单实例事件与数据目录。取消 UAC 时原窗口保持运行。
  */
 export function setLegionElevated(): Promise<LegionResult> {
-  const elevated = snapshot.status?.elevated === true;
-  const detail = elevated
-    ? "当前已是管理员身份运行"
-    : "当前不是管理员：请关闭 Tenon，右键可执行文件选择「以管理员身份运行」后重试";
-  showLegionHint(detail, elevated ? "ok" : "warn");
-  log("info", "LegionAuto", detail);
-  return Promise.resolve({ ok: elevated, detail });
+  if (snapshot.status?.elevated === true) {
+    const detail = "当前已是管理员身份运行";
+    showLegionHint(detail, "ok");
+    return Promise.resolve({ ok: true, detail });
+  }
+  return perform("elevate", () => api.legionRelaunchElevated(), {
+    refresh: false,
+  });
 }
 
 /** 乐观切换启用位：先改本地，失败再回滚。 */
@@ -244,11 +258,19 @@ export function deleteLegionRule(id: string): Promise<LegionResult> {
   return perform(`rule-delete:${id}`, () => api.legionDeleteRule(id));
 }
 
-/** 设置改动：乐观写本地，随后整份回写后端。 */
-export async function patchLegionSettings(patch: Partial<LegionSettings>): Promise<LegionResult> {
+// Serialize whole-document writes so a slow response cannot undo the next edit.
+let settingsQueue = Promise.resolve();
+export function patchLegionSettings(patch: Partial<LegionSettings>): Promise<LegionResult> {
+  const result = settingsQueue.then(() => saveSettingsPatch(patch));
+  settingsQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function saveSettingsPatch(patch: Partial<LegionSettings>): Promise<LegionResult> {
   if (!snapshot.settings) return { ok: false, detail: "设置尚未加载" };
   const next: LegionSettings = { ...snapshot.settings, ...patch };
   const previous = snapshot.settings;
+  savingSettings = true;
   update({ settings: next, pending: "settings" });
   try {
     const result = await api.legionSaveSettings(next);
@@ -264,21 +286,17 @@ export async function patchLegionSettings(patch: Partial<LegionSettings>): Promi
     update({ settings: previous, pending: null });
     showLegionHint(message, "error");
     return { ok: false, detail: message };
+  } finally {
+    ++settingsRevision;
+    savingSettings = false;
   }
 }
 
-/** 切换历史页日期：只重拉当天事件与统计。 */
+/** 切换日期时复用已加载的全量事件，按本地时区重算。 */
 export async function setLegionDay(day: string): Promise<void> {
   if (day === snapshot.day && snapshot.stats) return;
-  update({ day, events: [], stats: null, eventsLoading: true, error: null });
-  try {
-    const events = await api.legionHistoryDay(day);
-    update({ events, stats: computeDayStats(events, day), eventsLoading: false });
-  } catch (error) {
-    const message = errorText(error);
-    update({ eventsLoading: false, error: message });
-    showLegionHint(message, "error");
-  }
+  update({ day, stats: computeDayStats(snapshot.events, day), eventsLoading: false });
+  if (!snapshot.status) await refreshLegion();
 }
 
 export async function refreshLegionLogs(): Promise<void> {
@@ -321,9 +339,14 @@ export function useLegionPolling(): void {
   }, []);
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refreshLegion();
-    }, intervalMs);
-    return () => window.clearInterval(timer);
+    const refreshVisible = () => {
+      if (!document.hidden) void refreshLegion();
+    };
+    const timer = window.setInterval(refreshVisible, intervalMs);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, [intervalMs]);
 }

@@ -10,8 +10,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Theme, WebviewWindow};
 
 mod assetvault;
+pub mod instance;
 mod install_location;
-mod legionauto;
+pub mod legionauto;
+mod session_events;
 mod tunneldeck;
 
 // 窗口生命周期约定：关闭主窗口的语义由 TunnelDeck 设置 `close_to_tray` 决定。
@@ -639,20 +641,6 @@ pub fn run() {
   install_panic_hook();
 
   tauri::Builder::default()
-    // 单实例必须是第一个注册的插件：第二次启动直接退出（ExitCode 0），
-    // 并让已存在的实例聚焦，而不是再开一个 WebView2 窗口（旧行为会在
-    // app.rs:1534 因 HRESULT 0x8007139F panic，exit 101）。
-    .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-      if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        // FORUI_HIDDEN=1 是无头校验模式：绝不能在这里 show()，否则屏幕上会弹窗。
-        let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false);
-        if !hidden {
-          let _ = win.show();
-        }
-        let _ = win.set_focus();
-      }
-    }))
     .invoke_handler(tauri::generate_handler![
       settings_get,
       settings_set_autostart,
@@ -710,6 +698,7 @@ pub fn run() {
       tunneldeck::commands::td_cleanup_leftovers,
       // LegionAuto（16 个命令；契约见 src/apps/legion/api.ts）
       legionauto::commands::legion_status,
+      legionauto::commands::legion_relaunch_elevated,
       legionauto::commands::legion_rules,
       legionauto::commands::legion_rule_save,
       legionauto::commands::legion_rule_delete,
@@ -777,7 +766,7 @@ pub fn run() {
       // 窗口在 conf 里默认 visible=false，避免首帧白闪。
       // 静默启动：无头校验环境变量、命令行 --silent / --tray、或用户设置 silentStart=true。
       // 渲染与布局照常进行，配合 WebView2 的 --remote-debugging-port 取 CDP 截图。
-      let tray_only = std::env::args().any(|arg| arg == "--tray");
+      let tray_only = std::env::args().any(|arg| arg == "--tray" || arg == "--autostart");
       let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false)
         || std::env::args().any(|arg| arg == "--silent")
         || tray_only
@@ -799,11 +788,22 @@ pub fn run() {
 
       setup_tray(app);
 
+      // 主实例在 main() 中已创建并持有命名激活事件；第二实例只发固定信号，
+      // 由这里在 UI 主线程恢复/聚焦已有窗口（验证模式 FORUI_HIDDEN=1 不显示）。
+      #[cfg(windows)]
+      instance::install_watcher(app.handle().clone());
+
       // TunnelDeck：1.5s 后按 start_tunnels_on_launch 自动拉起隧道，并常驻自动重连监管。
       tunneldeck::commands::autostart_tunnels(app.handle());
 
       // LegionAuto：后台采样线程（真实电源模式/电量/AC 变化 → 事件流与日志）。
       legionauto::sampler::start();
+      if let Some(win) = app.get_webview_window("main") {
+        match session_events::install(&win) {
+          Ok(()) => legionauto::store::log(legionauto::types::LegionLogLevel::Info, "会话", "已注册当前 Windows 会话的锁屏和解锁通知"),
+          Err(error) => legionauto::store::log_error("会话", &format!("锁屏和解锁监听启动失败：{error}")),
+        }
+      }
 
       Ok(())
     })

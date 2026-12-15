@@ -13,9 +13,11 @@
 //! - `commands`：16 个 Tauri 命令
 
 pub mod commands;
+pub mod kbd;
 pub mod power;
 pub mod rules;
 pub mod sampler;
 pub mod store;
 pub mod types;
 pub mod win;
+pub mod vendor;

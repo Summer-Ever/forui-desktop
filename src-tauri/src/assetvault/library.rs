@@ -602,7 +602,6 @@ mod tests {
         let root = unique_dir("replace");
         let src = unique_dir("replace-src");
         let root_str = root.to_string_lossy().into_owned();
-        let src_str = src.to_string_lossy().into_owned();
         store::save(
             &root_str,
             &json!({"version":1,"settings":{"root":root_str},"projects":[],"assets":[{"id":"old"}],"thumbnails":{},"revision":1}).to_string(),

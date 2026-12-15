@@ -18,4 +18,10 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   DetailPrint "清理开机自启注册表项…"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ; TunnelDeck 的独立托盘自启项（即使一般设置未开启也可能存在）。
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ForuiDesktop"
+  ; 旧版本遗留的 LegionAuto 提权自启任务，仅尽力清理；权限不足时不阻塞卸载。
+  nsExec::ExecToLog 'schtasks /Delete /TN "LegionAuto_Tray" /F'
+  nsExec::ExecToLog 'schtasks /Delete /TN "Tenon_Autostart" /F'
+  nsExec::ExecToLog 'schtasks /Delete /TN "Tenon_TunnelDeck_Autostart" /F'
 !macroend

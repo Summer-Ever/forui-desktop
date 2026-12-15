@@ -151,7 +151,7 @@ pub fn ensure_loaded(state: &mut DeckState) -> Result<(), String> {
         return Ok(());
     }
     state.paths.ensure_dirs()?;
-    if let Some(mut tunnels) = read_json_optional::<Vec<TunnelInfo>>(&state.paths.tunnels_file())? {
+    if let Some(mut tunnels) = read_tunnels(&state.paths.tunnels_file())? {
         // 进程状态不能跨重启保留：崩溃/退出时还 running 的隧道一律回到 stopped。
         for tunnel in &mut tunnels {
             sanitize_runtime(tunnel);
@@ -169,6 +169,26 @@ pub fn ensure_loaded(state: &mut DeckState) -> Result<(), String> {
     state.ledger = super::managed::load(&state.paths);
     state.loaded = true;
     Ok(())
+}
+
+// Windows PowerShell may unwrap a one-item JSON array in a pipeline. Never
+// turn parse failures into an empty deck that a subsequent save could overwrite.
+fn parse_tunnels(raw: &str) -> Result<Vec<TunnelInfo>, serde_json::Error> {
+    let raw = raw.trim_start_matches('\u{feff}').trim_start();
+    if raw.starts_with('{') {
+        serde_json::from_str(raw).map(|tunnel| vec![tunnel])
+    } else {
+        serde_json::from_str(raw)
+    }
+}
+
+fn read_tunnels(path: &Path) -> Result<Option<Vec<TunnelInfo>>, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => parse_tunnels(&raw).map(Some)
+            .map_err(|err| format!("隧道列表解析失败，已保留原文件 {}：{err}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("读取 {} 失败：{err}", path.display())),
+    }
 }
 
 pub fn sanitize_runtime(tunnel: &mut TunnelInfo) {
@@ -594,6 +614,36 @@ pub fn draft_routes(draft: &TunnelDraft) -> Result<Vec<TunnelRoute>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn singleton_and_normal_lists_preserve_config() {
+        let mut item = sample();
+        item.auto_start = true;
+        item.state = TunnelRunState::Running;
+        item.pid = Some(123);
+        let raw = serde_json::to_string(&item).unwrap();
+        assert!(serde_json::from_str::<Vec<TunnelInfo>>(&raw).is_err());
+        for input in [raw.clone(), format!("\u{feff} [{raw}]")] {
+            let mut rows = parse_tunnels(&input).unwrap();
+            assert_eq!(rows.len(), 1);
+            sanitize_runtime(&mut rows[0]);
+            assert_eq!(rows[0].pid, None);
+            assert!(rows[0].auto_start);
+            assert_eq!(rows[0].routes, item.routes);
+        }
+        assert!(parse_tunnels("[]").unwrap().is_empty());
+        assert!(parse_tunnels("{}").is_err());
+        assert!(parse_tunnels("[{").is_err());
+    }
+
+    #[test]
+    #[ignore = "read-only check against a supplied local backup"]
+    fn verify_local_deck_backup() {
+        let file = std::env::var_os("TENON_TEST_DECK").unwrap();
+        let rows = read_tunnels(Path::new(&file)).unwrap().unwrap();
+        println!("tunnels={}, routes={}, autostart={}", rows.len(), rows.iter().map(|t| t.routes.len()).sum::<usize>(), rows.iter().filter(|t| t.auto_start).count());
+        assert!(!rows.is_empty());
+    }
 
     fn sample() -> TunnelInfo {
         TunnelInfo {

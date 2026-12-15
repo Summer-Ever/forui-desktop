@@ -80,7 +80,7 @@ impl Default for LegionSettings {
             history_retention_days: 180,
             log_lines: 400,
             kbd_light_on: false,
-            kbd_light_brightness: 2,
+            kbd_light_brightness: 3,
         }
     }
 }
@@ -272,6 +272,6 @@ mod tests {
         let settings = LegionSettings::default();
         assert_eq!(settings.poll_ms, 5000);
         assert!(settings.sampler_enabled);
-        assert_eq!(settings.kbd_light_brightness, 2);
+        assert_eq!(settings.kbd_light_brightness, 3);
     }
 }

@@ -40,7 +40,7 @@ export const MODE_RAW_NAMES: Record<number, string> = {
   4: "自定义/超能",
 };
 
-export const KBD_BRIGHTNESS_LABELS: readonly string[] = ["关", "低", "中", "高"];
+export const KBD_BRIGHTNESS_LABELS: readonly string[] = ["关", "低", "中", "高", "最亮"];
 
 export interface TriggerOption {
   value: TriggerId;
@@ -65,8 +65,7 @@ export interface ActionTypeOption {
 
 export const ACTION_TYPE_OPTIONS: readonly ActionTypeOption[] = [
   { value: "power-mode", label: "切换性能模式", hint: "调用联想 WMI 的 SetSmartFanMode" },
-  { value: "run", label: "执行命令", hint: "运行任意可执行文件，可等待退出码" },
-  { value: "kbd-light", label: "键盘灯开关", hint: "源仓库用外部 KbdLightService 命令实现" },
+  { value: "kbd-light", label: "键盘灯开关", hint: "通过本机 KbdLightService 控制外接键盘" },
 ];
 
 export const MODE_LABELS: Record<PowerMode, string> = {
@@ -115,6 +114,7 @@ export function triggerLabel(trigger: TriggerId | string): string {
 }
 
 export function actionTypeLabel(type: ActionType | string): string {
+  if (type === "run") return "执行命令（已停用）";
   return ACTION_TYPE_OPTIONS.find((option) => option.value === type)?.label ?? String(type);
 }
 

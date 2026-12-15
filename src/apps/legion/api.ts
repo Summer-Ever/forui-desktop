@@ -7,6 +7,7 @@
  * 命令契约（参数名 camelCase，Tauri 自动映射到 Rust snake_case 形参）：
  *
  *   legion_status()                    → LegionStatus
+ *   legion_relaunch_elevated()         → LegionResult（用户确认 UAC 后重启）
  *   legion_rules()                      → LegionRule[]
  *   legion_rule_save(rule)              → LegionResult
  *   legion_rule_delete(id)              → LegionResult
@@ -76,6 +77,10 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export function legionStatus(): Promise<LegionStatus> {
   return call<LegionStatus>("legion_status");
+}
+
+export function legionRelaunchElevated(): Promise<LegionResult> {
+  return call<LegionResult>("legion_relaunch_elevated");
 }
 
 export function legionRules(): Promise<LegionRule[]> {

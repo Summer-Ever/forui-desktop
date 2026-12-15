@@ -1,7 +1,7 @@
 /**
  * 页面：LegionAuto 规则编辑器 —— 对应源仓库托盘面板 RulesView + `legion rule ...` 命令行。
  * 触发器 / 独占 / 开机即执行 / note 与 rules.json 字段一一对应；
- * 动作支持 power-mode（切模式）、run（执行命令）、kbd-light（键盘灯，移植层扩展）。
+ * 动作支持 power-mode（切模式）与 kbd-light（键盘灯）；旧 run 动作仅为兼容旧配置，管理员模式下永不执行。
  */
 
 import {
@@ -149,7 +149,7 @@ export function LegionRulesPage() {
     <div className="page-pad h-full overflow-y-auto">
       <SectionHeader
         title="LegionAuto 规则"
-        subtitle="每个触发条件映射到一组动作：锁屏、解锁、登录、插拔电源时自动切换性能模式或执行命令。"
+        subtitle="每个触发条件映射到一组动作：锁屏、解锁、登录、插拔电源时自动切换性能模式或控制外接键盘灯。"
         trailing={
           <>
             <Badge variant="outline" className="num">
@@ -196,7 +196,7 @@ export function LegionRulesPage() {
                 description={
                   loading
                     ? "规则来自数据目录下的 rules.json"
-                    : "源程序首次安装时生成空规则集；这里新建一条，锁屏时切到安静模式试试。"
+                    : "新建规则后，选择触发条件和要执行的动作。"
                 }
                 action={
                   <Button size="sm" className="gap-1.5" onClick={() => setDraft(newRule())}>
@@ -235,7 +235,7 @@ export function LegionRulesPage() {
                   rules.json（只读预览）
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  源程序把规则存在数据目录的 rules.json；后端接线后这份内容对应真实文件。
+                  规则保存在本机。切换性能模式需要管理员权限和联想 WMI 支持。
                 </p>
                 <Textarea
                   readOnly
@@ -430,8 +430,7 @@ export function LegionRulesPage() {
                   触发器速查
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  源程序由计划任务在事件发生时运行 <span className="num">legion trigger &lt;event&gt;</span>，
-                  面板只是同一套规则的编辑器。
+                  保持 Tenon 运行以接收锁屏和解锁通知。登录规则需要开启应用自启，插拔电源规则需要开启记录器。
                 </p>
                 <div className="mt-3 flex flex-col">
                   {TRIGGER_OPTIONS.map((option) => (
@@ -586,7 +585,6 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
           value={action.type}
           onValueChange={(value) => {
             if (value === "power-mode") onChange({ type: "power-mode", mode: "balanced" });
-            else if (value === "run") onChange({ type: "run", command: "", args: "", wait: false });
             else if (value === "kbd-light") onChange({ type: "kbd-light", on: true });
           }}
         >
@@ -594,6 +592,11 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
+            {action.type === "run" ? (
+              <SelectItem value="run" disabled>
+                执行命令（已停用）
+              </SelectItem>
+            ) : null}
             {ACTION_TYPE_OPTIONS.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
@@ -631,34 +634,9 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
       ) : null}
 
       {action.type === "run" ? (
-        <div className="flex flex-col gap-2">
-          <Input
-            className="h-8"
-            placeholder="可执行文件，例如 C:\\Windows\\System32\\cmd.exe"
-            aria-label="命令"
-            value={action.command}
-            onChange={(event) => onChange({ ...action, command: event.target.value })}
-          />
-          <Input
-            className="h-8"
-            placeholder="参数，例如 /c start steam://rungameid/730"
-            aria-label="参数"
-            value={action.args}
-            onChange={(event) => onChange({ ...action, args: event.target.value })}
-          />
-          <label className="flex items-center gap-2">
-            <Checkbox
-              checked={action.wait}
-              onCheckedChange={(checked) => onChange({ ...action, wait: checked === true })}
-            />
-            <span className="text-xs text-muted-foreground">
-              等待进程退出（对应 --no-wait 的反义；不勾选即后台启动）
-            </span>
-          </label>
-          {action.command.trim() === "" ? (
-            <span className="text-xs text-destructive">run 动作必须填命令，否则执行时返回 exit=127</span>
-          ) : null}
-        </div>
+        <p className="text-xs text-destructive">
+          管理员模式为防止本地提权已停用执行命令动作。请删除该动作后保存；旧规则不会执行其中的程序。
+        </p>
       ) : null}
 
       {action.type === "kbd-light" ? (
@@ -668,7 +646,7 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
             onCheckedChange={(checked) => onChange({ type: "kbd-light", on: checked === true })}
           />
           <span className="text-xs text-muted-foreground">
-            键盘灯点亮 / 熄灭（移植层扩展：源程序靠外部 KbdLightService，后端需 legion_kbd_set）
+            通过本机 KbdLightService 控制外接键盘灯
           </span>
         </label>
       ) : null}
@@ -688,10 +666,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function validateDraft(rule: LegionRule): string | null {
   if (rule.name.trim() === "") return "规则名称不能为空。";
   if (rule.actions.length === 0) return "至少添加一个动作。";
-  const brokenRun = rule.actions.find(
-    (action) => action.type === "run" && action.command.trim() === "",
-  );
-  if (brokenRun) return "run 动作需要填写命令。";
+  if (rule.actions.some((action) => action.type === "run")) {
+    return "管理员模式已停用执行命令动作，请删除该动作后保存。";
+  }
   return null;
 }
 
@@ -704,7 +681,7 @@ export const route: PageMeta = {
   app: "legion",
   parent: "/legion",
   order: 20,
-  desc: "触发条件 → 目标模式/命令 的规则增删改",
+  desc: "触发条件 → 性能模式/键盘灯 的规则增删改",
   status: "core",
 };
 

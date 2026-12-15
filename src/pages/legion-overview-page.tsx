@@ -7,7 +7,6 @@ import {
   Activity,
   ArrowRight,
   BatteryCharging,
-  Check,
   CircleAlert,
   CircleCheck,
   Gauge,
@@ -157,11 +156,11 @@ export function LegionOverviewPage() {
         />
       ) : null}
 
-      {status && capabilities && (!canSetPower || !canSetKbd) ? (
+      {status && capabilities && capabilities.notes.length > 0 ? (
         <Alert
           className="mt-4"
           variant="warning"
-          title="部分能力当前不可用（如实标注，不做假成功）"
+          title="设备与权限提示"
           description={capabilities.notes.join("；")}
         />
       ) : null}
@@ -214,8 +213,8 @@ export function LegionOverviewPage() {
         <StatCard
           icon={Keyboard}
           label="键盘灯"
-          value={status?.kbdLight.on ? KBD_BRIGHTNESS_LABELS[brightness] ?? "中" : "关闭"}
-          hint="0 关 / 1 低 / 2 中 / 3 高"
+          value={!canSetKbd ? "未知" : status?.kbdLight.on ? KBD_BRIGHTNESS_LABELS[brightness] ?? "中" : "关闭"}
+          hint="外接键盘服务记录值"
           badge={status?.kbdLight.on ? "已点亮" : "熄灭"}
           loading={loading}
         />
@@ -242,7 +241,7 @@ export function LegionOverviewPage() {
                 </Badge>
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                源仓库靠计划任务（锁屏/解锁/登录/电源变化各一个）+ 记录器进程驱动切换；这里把它们的健康度折成三行。
+                Tenon 在托盘运行时仍会接收会话通知。电源变化由性能记录器检测。
               </p>
 
               <div className="mt-4 flex flex-col">
@@ -293,18 +292,10 @@ export function LegionOverviewPage() {
               <div className="my-4 h-px w-full bg-border" />
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted-foreground">计划任务</span>
-                {(status?.tasks ?? []).map((task) => (
-                  <Badge
-                    key={task.name}
-                    variant={task.exists ? "secondary" : "outline"}
-                    className="gap-1"
-                  >
-                    {task.exists ? <Check className="size-3" /> : <CircleAlert className="size-3" />}
-                    {task.label}
-                  </Badge>
-                ))}
-                {status ? null : <Skeleton className="h-5 w-40" />}
+                <span className="text-xs text-muted-foreground">锁屏与解锁监听</span>
+                <Badge variant={capabilities?.sessionTriggers ? "secondary" : "outline"}>
+                  {status ? capabilities?.sessionTriggers ? "已就绪" : "不可用" : "检查中"}
+                </Badge>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -316,7 +307,7 @@ export function LegionOverviewPage() {
                   onClick={() => void setLegionElevated()}
                 >
                   <ShieldAlert className="size-3.5" />
-                  如何提权
+                  以管理员身份重启
                 </Button>
                 <Button
                   variant="ghost"
@@ -349,8 +340,8 @@ export function LegionOverviewPage() {
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
                 {canSetKbd
-                  ? "通过厂商 KbdLightService 写入「开 / 关」与亮度档位。"
-                  : "当前进程读不到厂商键盘灯通道：开关与档位只反映读数，点击不会假装成功。"}
+                  ? "显示 KbdLightService 记录值。开启时使用常亮灯效。"
+                  : "无法读取本机键盘灯服务，暂时无法控制。"}
               </p>
 
               <div className="mt-4 flex items-center gap-3">
@@ -358,13 +349,13 @@ export function LegionOverviewPage() {
                   aria-label="键盘灯亮度"
                   value={[brightness]}
                   min={0}
-                  max={3}
+                  max={4}
                   step={1}
                   disabled={!status || !status.kbdLight.on || pending === "kbd" || !canSetKbd}
                   onValueChange={(next) => setBrightnessDraft(next[0] ?? 0)}
                   onValueCommit={(next) => {
                     setBrightnessDraft(null);
-                    void setLegionKbdLight(true, next[0] ?? 0);
+                    void setLegionKbdLight((next[0] ?? 0) > 0, next[0] ?? 0);
                   }}
                 />
                 <Badge variant="outline" className="num shrink-0">
@@ -455,7 +446,7 @@ export function LegionOverviewPage() {
 
           <TileGroup
             label="最近事件"
-            description={`${todayKey} · 模拟与环境事件合并展示`}
+            description={`${todayKey} · 性能模式变化记录`}
           >
             {recentEvents.length === 0 ? (
               <Tile

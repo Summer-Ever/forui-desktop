@@ -148,6 +148,7 @@ const scrollJs = (pos) => `
 })()`;
 
 
+const auditJs = `
 (() => {
   const cs = getComputedStyle;
   const root = document.querySelector('.ui-scale-root');
@@ -217,7 +218,7 @@ function summarizeEvents(events) {
     }
     if (e.method === "Log.entryAdded") {
       const { level, text, source } = e.params.entry;
-      if (level === "error") out.push({ kind: `log.error(${source})`, text: String(text).slice(0, 600) });
+      if (level === "error") out.push({ kind: "log.error(" + source + ")", text: String(text).slice(0, 600) });
     }
   }
   return out;
@@ -256,7 +257,7 @@ try {
     await sleep(Number(arg || 3) * 1000);
     console.log(JSON.stringify(summarizeEvents(events), null, 2));
   } else {
-    throw new Error(`unknown mode: ${mode}`);
+    throw new Error("unknown mode: " + mode);
   }
 } finally {
   close();

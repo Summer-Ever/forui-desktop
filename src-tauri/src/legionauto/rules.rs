@@ -1,13 +1,10 @@
 //! 规则命中与执行。
 //!
-//! 真实可执行的动作：`run`（外部命令，静默启动）。
-//! 不可执行的：`power-mode` / `kbd-light` —— 需要管理员权限的厂商 WMI 或
-//! KbdLightService，本应用未实现（见 `power` 模块注释与 capabilities），
-//! 命中时如实记一条 warn 日志说明「未执行」，绝不假装成功。
-
-use super::store;
+use super::{store, vendor};
 use super::types::*;
 use super::win;
+use std::sync::{LazyLock, Mutex};
+static RULE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 pub fn trigger_label(trigger: TriggerId) -> &'static str {
     match trigger {
@@ -22,7 +19,9 @@ pub fn trigger_label(trigger: TriggerId) -> &'static str {
 
 /// 触发所有匹配该触发器且已启用的规则；`exclusive` 规则命中后停止后续规则。
 pub fn fire(trigger: TriggerId) {
-    let rules_now = match store::lock() {
+    let _guard = match RULE_LOCK.lock() { Ok(guard) => guard, Err(_) => return };
+    let rules_now = match store::load().and_then(|_| store::lock().map_err(|err| err.to_string())) {
+        Ok(st) if st.paused => return,
         Ok(st) => st.rules.clone(),
         Err(err) => {
             eprintln!("[legionauto] {err}");
@@ -31,7 +30,7 @@ pub fn fire(trigger: TriggerId) {
     };
     let matching: Vec<LegionRule> = rules_now
         .into_iter()
-        .filter(|rule| rule.enabled && rule.trigger == trigger)
+        .filter(|rule| rule.enabled && (rule.trigger == trigger || (trigger == TriggerId::Logon && rule.run_on_startup)))
         .collect();
     if matching.is_empty() {
         store::log(
@@ -46,7 +45,9 @@ pub fn fire(trigger: TriggerId) {
     }
     for rule in matching {
         let (ok, details) = execute(&rule.actions);
-        record_hit(&rule.id);
+        if ok && !rule.actions.is_empty() {
+            record_hit(&rule.id);
+        }
         let summary = if details.is_empty() {
             "规则没有动作".to_string()
         } else {
@@ -89,57 +90,43 @@ pub fn execute(actions: &[LegionAction]) -> (bool, Vec<String>) {
     let mut details: Vec<String> = Vec::new();
     for action in actions {
         match action {
-            LegionAction::Run {
-                command,
-                args,
-                wait,
-            } => {
-                let parts: Vec<&str> = args.split_whitespace().collect();
-                match win::run_command(command, &parts, *wait) {
-                    Some((0, _)) => details.push(format!("已启动 {command}")),
-                    Some((code, text)) => {
-                        ok = false;
-                        details.push(format!("启动 {command} 失败（退出码 {code}）：{text}"));
-                    }
-                    None => {
-                        ok = false;
-                        details.push(format!("无法调用 {command}"));
-                    }
-                }
+            LegionAction::Run { .. } => {
+                // 发布版以管理员身份运行。执行用户可写的规则命令会形成本地提权链，
+                // 因此该动作只保留反序列化兼容性，永远不执行。
+                ok = false;
+                details.push("执行命令动作已停用：管理员模式下不能运行用户可写规则中的程序".into());
             }
             LegionAction::PowerMode { mode } => {
-                ok = false;
-                details.push(format!(
-                    "切换{}未执行：需要管理员权限的厂商 WMI（LENOVO_GAMEZONE_DATA.SetSmartFanMode），本应用未接入",
-                    super::power::mode_label(*mode)
-                ));
+                match vendor::set_mode(*mode) {
+                    Ok(readback) => details.push(format!("{}：{readback}", super::power::mode_label(*mode))),
+                    Err(err) => { ok = false; details.push(format!("切换{}失败：{err}", super::power::mode_label(*mode))); }
+                }
             }
             LegionAction::KbdLight { on } => {
-                ok = false;
-                details.push(format!(
-                    "键盘灯{}未执行：需要厂商 KbdLightService 驱动接口，本应用未接入",
-                    if *on { "开启" } else { "关闭" }
-                ));
+                let level = store::lock().map(|st| st.settings.kbd_light_brightness).unwrap_or(3);
+                match super::kbd::set(*on, level) {
+                    Ok(message) => details.push(message),
+                    Err(err) => { ok = false; details.push(format!("键盘灯控制失败：{err}")); }
+                }
             }
         }
     }
-    (ok, details)
+    (ok && !actions.is_empty(), details)
 }
 
 /// 手动执行某条规则（规则页的「立即运行」）。
 pub fn run_now(id: &str) -> LegionResult {
+    // 同一规则的手动触发与自动触发串行，不能并发覆盖 WMI 模式。
+    let _guard = match RULE_LOCK.lock() { Ok(guard) => guard, Err(err) => return LegionResult::fail(format!("规则执行锁已失效：{err}")) };
     let rule = match store::lock() {
-        Ok(st) => st.rules.iter().find(|rule| rule.id == id).cloned(),
+        Ok(st) => st.rules.iter().find(|rule| rule.id == id && rule.enabled).cloned(),
         Err(err) => return LegionResult::fail(err),
     };
     let Some(rule) = rule else {
-        return LegionResult::fail("规则不存在（可能已被删除）");
+        return LegionResult::fail("规则不存在或已禁用，未执行");
     };
-    if !rule.enabled {
-        return LegionResult::fail(format!("规则「{}」已禁用，未执行", rule.name));
-    }
     let (ok, details) = execute(&rule.actions);
-    record_hit(&rule.id);
+    if ok && !rule.actions.is_empty() { record_hit(&rule.id); }
     let detail = if details.is_empty() {
         "规则没有动作".to_string()
     } else {
@@ -168,18 +155,14 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_actions_fail_honestly() {
-        let (ok, details) = execute(&[LegionAction::PowerMode {
-            mode: PowerMode::Quiet,
+    fn empty_and_run_actions_cannot_be_successful() {
+        assert!(!execute(&[]).0);
+        let (ok, details) = execute(&[LegionAction::Run {
+            command: "cmd.exe".into(),
+            args: "/D /C exit 0".into(),
+            wait: true,
         }]);
         assert!(!ok);
-        assert!(details[0].contains("未执行"), "{:?}", details);
-    }
-
-    #[test]
-    fn empty_action_list_is_not_success_noise() {
-        let (ok, details) = execute(&[]);
-        assert!(ok);
-        assert!(details.is_empty());
+        assert!(details[0].contains("已停用"));
     }
 }

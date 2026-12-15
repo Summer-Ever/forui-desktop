@@ -135,22 +135,19 @@ pub fn tick() {
             st.last_mode = Some(mode_text.clone());
         }
 
-        if !first_tick && st.last_ac != ac {
-            if let Some(online) = ac {
-                let (trigger, text) = if online {
-                    (TriggerId::AcConnect, "检测到接入电源")
-                } else {
-                    (TriggerId::AcDisconnect, "检测到断开电源，改用电池")
-                };
-                triggers.push(trigger);
-                logs.push((
-                    LegionLogLevel::Info,
-                    "电源".to_string(),
-                    format!("{text}（电量 {}）", percent_text(battery)),
-                ));
+        // A transient unknown reading must not be remembered as an AC transition
+        // that fires when the bus returns (or ever gets reported as unplugged).
+        if !first_tick {
+            if let (Some(previous), Some(now)) = (st.last_ac, ac) {
+                if previous != now {
+                    triggers.push(if now { TriggerId::AcConnect } else { TriggerId::AcDisconnect });
+                    logs.push((LegionLogLevel::Info, "电源".into(), format!(
+                        "检测到{}（电量 {}）",
+                        if now { "接入电源" } else { "断开电源，改用电池" }, percent_text(battery))));
+                }
             }
         }
-        st.last_ac = ac;
+        if ac.is_some() { st.last_ac = ac; }
 
         if !first_tick && st.last_battery != battery {
             if let (Some(previous), Some(now)) = (st.last_battery, battery) {

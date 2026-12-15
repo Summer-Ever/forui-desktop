@@ -41,6 +41,7 @@ import {
   addDays,
   clockOfDay,
   dayKeyOf,
+  eventsForDay,
   formatClock,
   formatShort,
   formatSpan,
@@ -69,14 +70,18 @@ export function LegionHistoryPage() {
   const todayKey = dayKeyOf(new Date());
   const yesterdayKey = dayKeyOf(addDays(new Date(), -1));
 
+  // store 保存的是全部历史事件；历史页必须先在本地时区按所选日期筛出当天事件，
+  // 否则表格、筛选选项、行数与“最近一条”会串到其它日期。
+  const dayEvents = React.useMemo(() => eventsForDay(events, day), [events, day]);
+
   const modeOptions = React.useMemo(() => {
-    const names = new Set(events.map((event) => event.to));
+    const names = new Set(dayEvents.map((event) => event.to));
     return ["all", ...[...names].sort()];
-  }, [events]);
+  }, [dayEvents]);
 
   const filtered = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return events.filter((event) => {
+    return dayEvents.filter((event) => {
       if (powerFilter !== "all" && event.power !== powerFilter) return false;
       if (modeFilter !== "all" && event.to !== modeFilter) return false;
       if (needle === "") return true;
@@ -85,7 +90,7 @@ export function LegionHistoryPage() {
         .toLowerCase()
         .includes(needle);
     });
-  }, [events, modeFilter, powerFilter, query]);
+  }, [dayEvents, modeFilter, powerFilter, query]);
 
   const sorted = React.useMemo(() => {
     if (!sort) return filtered;
@@ -201,7 +206,7 @@ export function LegionHistoryPage() {
         trailing={
           <>
             <Badge variant={refreshing ? "outline" : "secondary"} className="num">
-              {refreshing ? "同步中" : `${events.length} 行`}
+              {refreshing ? "同步中" : `${dayEvents.length} 行`}
             </Badge>
             <Button
               variant="outline"
@@ -464,7 +469,7 @@ export function LegionHistoryPage() {
       </Tabs>
 
       <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-        最近一条：{events.length > 0 ? formatShort(events[events.length - 1]?.at) : "—"} ·
+        最近一条：{dayEvents.length > 0 ? formatShort(dayEvents[dayEvents.length - 1]?.at) : "—"} ·
         数据目录与 CSV 由后端 <span className="num">legion_history_day</span> 提供
       </p>
     </div>

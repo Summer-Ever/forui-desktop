@@ -7,25 +7,20 @@
 use super::types::*;
 use super::{power, rules, store, win};
 
-fn capabilities() -> LegionCapabilities {
-    let elevated = win::is_elevated();
-    let mut notes = vec![
-        "性能模式切换需要管理员权限调用厂商 WMI（LENOVO_GAMEZONE_DATA.SetSmartFanMode），本应用未接入该调用，按钮已禁用。".to_string(),
-        "键盘灯控制需要厂商 KbdLightService 驱动接口，本应用未接入。".to_string(),
-        "风扇转速/温度读数同样需要厂商 WMI 权限，本应用未接入。".to_string(),
-    ];
-    if !elevated {
-        notes.push("当前进程未以管理员身份运行，即使接入厂商接口也会被拒绝。".to_string());
+fn capabilities(light: &Result<(bool, u32, Option<String>), String>) -> LegionCapabilities {
+    let wmi = super::vendor::available();
+    let session_triggers = crate::session_events::available();
+    let mut notes = Vec::new();
+    if !win::is_elevated() { notes.push("切换性能模式需要管理员权限，当前只能读取模式".into()); }
+    else if !wmi { notes.push("无法读取联想 WMI 性能模式，请检查厂商驱动".into()); }
+    if !session_triggers { notes.push("锁屏和解锁监听未启动".into()); }
+    match light {
+        Err(err) => notes.push(format!("键盘灯状态不可用：{err}")),
+        Ok((_, _, Some(error))) => notes.push(format!("键盘服务上次操作失败：{error}，显示的是服务记录值")),
+        _ => {}
     }
-    LegionCapabilities {
-        power_mode_set: false,
-        kbd_light: false,
-        fans: false,
-        session_triggers: false,
-        scheduled_tasks: true,
-        wmi: false,
-        notes,
-    }
+    LegionCapabilities { power_mode_set: wmi, kbd_light: light.is_ok(), fans: false,
+        session_triggers, scheduled_tasks: false, wmi, notes }
 }
 
 fn status_snapshot() -> Result<LegionStatus, String> {
@@ -33,11 +28,13 @@ fn status_snapshot() -> Result<LegionStatus, String> {
     let (ac, battery) = win::power_status();
     let reading = power::read_mode(ac);
     let (proc, title) = win::foreground();
-    let (paused, settings, tasks) = {
-        let mut st = store::lock()?;
-        store::refresh_tasks(&mut st, false);
-        (st.paused, st.settings.clone(), st.tasks.clone())
+    let (paused, settings) = {
+        let st = store::lock()?;
+        (st.paused, st.settings.clone())
     };
+    let light = super::kbd::status();
+    let capabilities = capabilities(&light);
+    let (on, level, _) = light.unwrap_or((false, 0, None));
     Ok(LegionStatus {
         ac_online: ac,
         power_mode: reading.mode,
@@ -46,10 +43,10 @@ fn status_snapshot() -> Result<LegionStatus, String> {
         power_mode_detail: reading.detail,
         paused,
         elevated: win::is_elevated(),
-        sampler_running: settings.sampler_enabled,
+        sampler_running: settings.sampler_enabled && !paused,
         kbd_light: LegionKeyboardLight {
-            on: settings.kbd_light_on,
-            brightness: settings.kbd_light_brightness,
+            on,
+            brightness: if on { level } else { settings.kbd_light_brightness.max(1) },
         },
         battery_percent: battery,
         fan1: None,
@@ -58,15 +55,15 @@ fn status_snapshot() -> Result<LegionStatus, String> {
         smart_fan_raw: None,
         foreground_proc: proc,
         foreground_title: title,
-        tasks,
-        capabilities: capabilities(),
+        tasks: Vec::new(),
+        capabilities,
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: store::data_dir_string(),
         checked_at: win::iso_now(),
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn legion_status() -> Result<LegionStatus, String> {
     status_snapshot()
 }
@@ -77,12 +74,56 @@ pub fn legion_rules() -> Result<Vec<LegionRule>, String> {
     Ok(store::lock()?.rules.clone())
 }
 
+/// 仅在用户明确点击按钮后走 UAC 重启；普通启动、自启和后台采样保持中等完整性。
+/// 子进程不带路径/任意参数，只携带固定的接管标志；旧实例收到成功后自行退出。
+#[tauri::command]
+pub fn legion_relaunch_elevated(app: tauri::AppHandle) -> Result<LegionResult, String> {
+    if win::is_elevated() {
+        return Ok(LegionResult::ok("当前已是管理员身份运行"));
+    }
+    #[cfg(windows)]
+    match crate::instance::relaunch_elevated() {
+        Ok(()) => {
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                // 新提权进程抵达 main 并发出就绪信号之前保留旧窗口；UAC 取消、
+                // 新进程未能启动或握手超时都不退出旧实例。
+                if crate::instance::wait_for_takeover(std::time::Duration::from_secs(30)) {
+                    handle.exit(0);
+                } else {
+                    log::warn!("管理员重启未收到新实例就绪信号，继续保留当前实例");
+                }
+            });
+            Ok(LegionResult::ok("已请求管理员权限；同意 UAC 且新实例就绪后将交接并重启"))
+        }
+        Err(detail) => Ok(LegionResult::fail(detail)),
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(LegionResult::fail("管理员重启仅支持 Windows"))
+    }
+}
+
 #[tauri::command]
 pub fn legion_rule_save(rule: LegionRule) -> Result<LegionResult, String> {
+    if rule.id.trim().is_empty() {
+        return Ok(LegionResult::fail("规则 ID 不能为空"));
+    }
+    if rule
+        .actions
+        .iter()
+        .any(|action| matches!(action, LegionAction::Run { .. }))
+    {
+        return Ok(LegionResult::fail(
+            "管理员模式下已停用执行命令动作，请删除该动作后保存",
+        ));
+    }
     store::load()?;
     let detail;
     {
         let mut st = store::lock()?;
+        let previous = st.rules.clone();
         match st.rules.iter_mut().find(|item| item.id == rule.id) {
             Some(slot) => {
                 *slot = rule.clone();
@@ -93,7 +134,10 @@ pub fn legion_rule_save(rule: LegionRule) -> Result<LegionResult, String> {
                 detail = format!("规则「{}」已创建", rule.name);
             }
         }
-        store::save_rules(&st)?;
+        if let Err(error) = store::save_rules(&st) {
+            st.rules = previous;
+            return Err(error);
+        }
     }
     store::log(LegionLogLevel::Info, "规则", &detail);
     Ok(LegionResult::ok(detail))
@@ -105,13 +149,17 @@ pub fn legion_rule_delete(id: String) -> Result<LegionResult, String> {
     let removed_name;
     {
         let mut st = store::lock()?;
+        let previous = st.rules.clone();
         let before = st.rules.len();
         st.rules.retain(|rule| rule.id != id);
         if st.rules.len() == before {
             return Ok(LegionResult::fail("规则不存在（可能已被删除）"));
         }
         removed_name = id.clone();
-        store::save_rules(&st)?;
+        if let Err(error) = store::save_rules(&st) {
+            st.rules = previous;
+            return Err(error);
+        }
     }
     let detail = format!("规则 {removed_name} 已删除");
     store::log(LegionLogLevel::Info, "规则", &detail);
@@ -124,12 +172,16 @@ pub fn legion_rule_set_enabled(id: String, enabled: bool) -> Result<LegionResult
     let name;
     {
         let mut st = store::lock()?;
+        let previous = st.rules.clone();
         let Some(rule) = st.rules.iter_mut().find(|rule| rule.id == id) else {
             return Ok(LegionResult::fail("规则不存在（可能已被删除）"));
         };
         rule.enabled = enabled;
         name = rule.name.clone();
-        store::save_rules(&st)?;
+        if let Err(error) = store::save_rules(&st) {
+            st.rules = previous;
+            return Err(error);
+        }
     }
     let detail = format!(
         "规则「{name}」已{}",
@@ -139,7 +191,7 @@ pub fn legion_rule_set_enabled(id: String, enabled: bool) -> Result<LegionResult
     Ok(LegionResult::ok(detail))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn legion_rule_run(id: String) -> Result<LegionResult, String> {
     store::load()?;
     Ok(rules::run_now(&id))
@@ -150,8 +202,12 @@ pub fn legion_pause_set(paused: bool) -> Result<LegionResult, String> {
     store::load()?;
     {
         let mut st = store::lock()?;
+        let previous = st.paused;
         st.paused = paused;
-        store::save_state(&st)?;
+        if let Err(error) = store::save_state(&st) {
+            st.paused = previous;
+            return Err(error);
+        }
     }
     let detail = if paused {
         "已暂停采样：不再写事件与日志"
@@ -162,24 +218,24 @@ pub fn legion_pause_set(paused: bool) -> Result<LegionResult, String> {
     Ok(LegionResult::ok(detail))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn legion_power_set(mode: PowerMode) -> Result<LegionResult, String> {
-    let detail = format!(
-        "无法切换到{}：需要管理员权限的厂商 WMI（LENOVO_GAMEZONE_DATA.SetSmartFanMode），本应用未接入该接口，未做任何更改。",
-        power::mode_label(mode)
-    );
-    store::log(LegionLogLevel::Warn, "模式", &detail);
-    Ok(LegionResult::fail(detail))
+    let result = match super::vendor::set_mode(mode) {
+        Ok(readback) => LegionResult::ok(format!("{}：{readback}", power::mode_label(mode))),
+        Err(err) => LegionResult::fail(err),
+    };
+    store::log(if result.ok { LegionLogLevel::Info } else { LegionLogLevel::Warn }, "模式", &result.detail);
+    Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn legion_kbd_set(on: bool, brightness: u32) -> Result<LegionResult, String> {
-    let detail = format!(
-        "无法{}键盘灯（亮度 {brightness}）：需要厂商 KbdLightService 驱动接口，本应用未接入，未做任何更改。",
-        if on { "开启" } else { "关闭" }
-    );
-    store::log(LegionLogLevel::Warn, "键盘灯", &detail);
-    Ok(LegionResult::fail(detail))
+    let result = match super::kbd::set(on, brightness) {
+        Ok(message) => LegionResult::ok(message),
+        Err(err) => LegionResult::fail(err),
+    };
+    store::log(if result.ok { LegionLogLevel::Info } else { LegionLogLevel::Warn }, "键盘灯", &result.detail);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -198,8 +254,12 @@ pub fn legion_settings_save(settings: LegionSettings) -> Result<LegionResult, St
     );
     {
         let mut st = store::lock()?;
+        let previous = st.settings.clone();
         st.settings = clamped;
-        store::save_settings(&st)?;
+        if let Err(error) = store::save_settings(&st) {
+            st.settings = previous;
+            return Err(error);
+        }
     }
     let detail = format!("设置已保存（{summary}）");
     store::log(LegionLogLevel::Info, "设置", &detail);
@@ -235,88 +295,13 @@ pub fn legion_history_prune(days: u64) -> Result<LegionResult, String> {
 
 #[tauri::command]
 pub fn legion_tasks_register() -> Result<LegionResult, String> {
-    store::load()?;
-    let exe = std::env::current_exe().map_err(|err| format!("无法取得程序路径：{err}"))?;
-    let exe_path = exe.display().to_string();
-    let mut details: Vec<String> = Vec::new();
-    let mut all_ok = true;
-    for (name, _label) in store::TASK_DEFS {
-        let args_owned: Vec<String> = vec![
-            "/create".to_string(),
-            "/f".to_string(),
-            "/tn".to_string(),
-            (*name).to_string(),
-            "/tr".to_string(),
-            format!("\"{exe_path}\""),
-            "/sc".to_string(),
-            "onlogon".to_string(),
-        ];
-        let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
-        match win::run_command("schtasks.exe", &args, true) {
-            Some((0, _)) => details.push(format!("{name}：已注册")),
-            Some((code, text)) => {
-                all_ok = false;
-                details.push(format!("{name}：注册失败（退出码 {code}）{text}"));
-            }
-            None => {
-                all_ok = false;
-                details.push(format!("{name}：无法调用 schtasks"));
-            }
-        }
-    }
-    if let Ok(mut st) = store::lock() {
-        store::refresh_tasks(&mut st, true);
-    }
-    let detail = details.join("；");
-    store::log(
-        if all_ok {
-            LegionLogLevel::Info
-        } else {
-            LegionLogLevel::Warn
-        },
-        "计划任务",
-        &detail,
-    );
-    Ok(LegionResult { ok: all_ok, detail })
+    let detail = "本版不注册计划任务：未验证的任务入口已停用；请让 Tenon 常驻，通过锁屏、登录和电源事件触发规则。".to_string();
+    store::log(LegionLogLevel::Warn, "计划任务", &detail);
+    Ok(LegionResult::fail(detail))
 }
 
 #[tauri::command]
 pub fn legion_tasks_unregister() -> Result<LegionResult, String> {
-    store::load()?;
-    let mut details: Vec<String> = Vec::new();
-    let mut all_ok = true;
-    for (name, _label) in store::TASK_DEFS {
-        let args_owned: Vec<String> = vec![
-            "/delete".to_string(),
-            "/f".to_string(),
-            "/tn".to_string(),
-            (*name).to_string(),
-        ];
-        let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
-        match win::run_command("schtasks.exe", &args, true) {
-            Some((0, _)) => details.push(format!("{name}：已删除")),
-            Some((code, text)) => {
-                all_ok = false;
-                details.push(format!("{name}：删除失败（退出码 {code}）{text}"));
-            }
-            None => {
-                all_ok = false;
-                details.push(format!("{name}：无法调用 schtasks"));
-            }
-        }
-    }
-    if let Ok(mut st) = store::lock() {
-        store::refresh_tasks(&mut st, true);
-    }
-    let detail = details.join("；");
-    store::log(
-        if all_ok {
-            LegionLogLevel::Info
-        } else {
-            LegionLogLevel::Warn
-        },
-        "计划任务",
-        &detail,
-    );
-    Ok(LegionResult { ok: all_ok, detail })
+    let detail = "未删除任何计划任务：本版不管理任务；无需为本版注册任务。".to_string();
+    Ok(LegionResult::fail(detail))
 }

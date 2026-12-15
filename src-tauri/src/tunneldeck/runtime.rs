@@ -93,6 +93,10 @@ pub fn start(app: AppHandle) {
 /// 启动 1.5s 后，对 `auto_start=true` 且 `managed` 的隧道串行启动（间隔 600ms）。
 /// 失败只写日志，不弹窗。
 fn launch_tunnels(app: &AppHandle) -> Result<(), String> {
+    if crate::legionauto::win::is_elevated() {
+        eprintln!("[forui] 管理员模式仅用于 LegionAuto，已跳过 TunnelDeck 自动启动（避免高权限 cloudflared）");
+        return Ok(());
+    }
     let ids: Vec<String> = {
         let mut state = store::deck()?;
         store::ensure_loaded(&mut state)?;
@@ -194,6 +198,16 @@ fn collect_due(state: &mut DeckState) -> Vec<String> {
 ///
 /// 由 [`commands::reconcile`] 在检测到 `try_wait` 返回退出码后调用。
 pub fn note_exit(state: &mut DeckState, id: &str, code: Option<i32>) {
+    if crate::legionauto::win::is_elevated() {
+        // 管理员会话不排队重连；界面在下次显式普通启动后再恢复自动监管。
+        state.reconnects.remove(id);
+        let log_path = tunnel_log_path(state, id);
+        append_note(
+            log_path.as_deref(),
+            "cloudflared 进程已退出；当前为管理员模式，TunnelDeck 不会自动重连",
+        );
+        return;
+    }
     let manual = state.user_stopped.remove(id);
     let auto_reconnect = state.settings.auto_reconnect;
     let delay_sec = u64::from(state.settings.reconnect_delay_sec.max(1));
