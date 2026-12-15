@@ -4,6 +4,8 @@
 //! 电量变化 → 日志），避免日志页被同一条读数刷屏。首次采样写一条 start
 //! 事件，之后的读数与之比较。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -12,13 +14,59 @@ use super::{power, rules, store, win};
 
 static ONCE: Once = Once::new();
 
+/// 停止位：退出路径调用 `stop()` 后置 true，采样线程在 100ms 内自行退出。
+static STOP: AtomicBool = AtomicBool::new(false);
+/// 暂停位：窗口隐藏到托盘时置 true，线程存活但不取样；窗口重新显示时恢复。
+static PAUSED: AtomicBool = AtomicBool::new(false);
+/// 采样线程句柄，仅供退出路径带超时 join 使用。
+static HANDLE: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
+/// 停止/暂停检查的睡眠切片，保证线程及时响应信号。
+const TICK: Duration = Duration::from_millis(100);
+
+/// 退出路径调用：置停止位（不阻塞）。真正的 join 见 `join_timeout`。
+pub fn stop() {
+    STOP.store(true, Ordering::Release);
+}
+
+/// 隐藏到托盘时暂停轮询，窗口重新显示时恢复（线程本身保留）。
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Release);
+}
+
+/// 退出路径调用：最多等 `timeout`，超时则交由进程退出回收（绝不卡死退出）。
+pub fn join_timeout(timeout: Duration) {
+    let Some(slot) = HANDLE.get() else { return };
+    let Ok(mut guard) = slot.lock() else { return };
+    let Some(handle) = guard.take() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("legionauto-sampler-join".to_string())
+        .spawn(move || {
+            let _ = tx.send(handle.join().is_ok());
+        });
+    match rx.recv_timeout(timeout) {
+        Ok(true) => eprintln!("[legionauto] 采样线程已停止"),
+        Ok(false) => eprintln!("[legionauto] 采样线程 join 时 panic"),
+        Err(_) => eprintln!(
+            "[legionauto] 等待采样线程退出超时（{} ms），交由进程退出回收",
+            timeout.as_millis()
+        ),
+    }
+}
+
 pub fn start() {
     ONCE.call_once(|| {
         let spawned = std::thread::Builder::new()
             .name("legionauto-sampler".to_string())
             .spawn(loop_forever);
-        if let Err(err) = spawned {
-            store::log_error("采样", &format!("无法启动采样线程：{err}"));
+        match spawned {
+            Ok(handle) => {
+                let slot = HANDLE.get_or_init(|| Mutex::new(None));
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(handle);
+                }
+            }
+            Err(err) => store::log_error("采样", &format!("无法启动采样线程：{err}")),
         }
     });
 }
@@ -28,7 +76,12 @@ fn loop_forever() {
         eprintln!("[legionauto] 载入持久化数据失败：{err}");
     }
     loop {
-        tick();
+        if STOP.load(Ordering::Acquire) {
+            return;
+        }
+        if !PAUSED.load(Ordering::Acquire) {
+            tick();
+        }
         let wait = match store::lock() {
             Ok(st) => {
                 if st.paused {
@@ -39,7 +92,16 @@ fn loop_forever() {
             }
             Err(_) => 5_000,
         };
-        std::thread::sleep(Duration::from_millis(wait as u64));
+        // 分片睡眠：每 100ms 检查一次停止/暂停位，避免长轮询拖住退出。
+        let mut remaining = Duration::from_millis(wait as u64);
+        while !remaining.is_zero() {
+            if STOP.load(Ordering::Acquire) {
+                return;
+            }
+            let slice = if remaining > TICK { TICK } else { remaining };
+            std::thread::sleep(slice);
+            remaining -= slice;
+        }
     }
 }
 

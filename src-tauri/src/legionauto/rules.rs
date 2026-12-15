@@ -4,6 +4,7 @@ use super::{store, vendor};
 use super::types::*;
 use super::win;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 static RULE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 pub fn trigger_label(trigger: TriggerId) -> &'static str {
@@ -74,13 +75,29 @@ pub fn fire(trigger: TriggerId) {
     }
 }
 
+/// 命中时间戳落盘的最小间隔：间隔内的重复命中只更新内存，不再重写 rules.json。
+const HIT_WRITE_INTERVAL: Duration = Duration::from_secs(60);
+static LAST_HIT_WRITE: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+
 pub fn record_hit(id: &str) {
     let Ok(mut st) = store::lock() else {
         return;
     };
-    if let Some(rule) = st.rules.iter_mut().find(|rule| rule.id == id) {
-        rule.last_hit_at = Some(win::iso_now());
-        let _ = store::save_rules(&st);
+    let Some(rule) = st.rules.iter_mut().find(|rule| rule.id == id) else {
+        return;
+    };
+    rule.last_hit_at = Some(win::iso_now());
+    // 节流：60 秒内不重复落盘（内存里的 last_hit_at 始终是最新的，UI 读内存不受影响）。
+    if let Ok(last) = LAST_HIT_WRITE.lock() {
+        if last.is_some_and(|at| at.elapsed() < HIT_WRITE_INTERVAL) {
+            return;
+        }
+    }
+    // 内容比对：序列化结果与磁盘一致时也不写。
+    if store::save_rules_if_changed(&st).is_ok() {
+        if let Ok(mut last) = LAST_HIT_WRITE.lock() {
+            *last = Some(Instant::now());
+        }
     }
 }
 

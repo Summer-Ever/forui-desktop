@@ -166,7 +166,7 @@ pub fn ensure_loaded(state: &mut DeckState) -> Result<(), String> {
     state.settings = clamp_settings(state.settings.clone());
     // 账本只记录 PID 与配置，不在加载时判活：等第一次进程扫描再 prune，
     // 避免启动阶段额外起 tasklist/PowerShell。
-    state.ledger = super::managed::load(&state.paths);
+    state.ledger = super::managed::load(&state.paths)?;
     state.loaded = true;
     Ok(())
 }
@@ -211,20 +211,104 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>,
     match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<T>(&raw) {
             Ok(value) => Ok(Some(value)),
-            Err(err) => {
-                eprintln!(
-                    "[forui] tunneldeck: 解析 {} 失败（按空数据继续）: {err}",
-                    path.display()
-                );
-                Ok(None)
-            }
+            Err(err) => Err(quarantine_corrupt(path, &err.to_string())),
         },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!("读取 {} 失败: {err}", path.display())),
     }
 }
 
+// ---------------------------------------------------------------------------
+// 损坏文件隔离（managed.rs 与本模块共用，行为一致）
+// ---------------------------------------------------------------------------
+
+/// 同一文件保留的 `.corrupt-*` 备份份数；更旧的备份会被清理。
+pub const CORRUPT_BACKUP_KEEP: usize = 3;
+
+fn corrupt_pending() -> &'static Mutex<HashSet<PathBuf>> {
+    static PENDING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 该路径是否处于「损坏待修复」：本次进程内禁止任何 save 覆盖它。
+pub fn is_corrupt_pending(path: &Path) -> bool {
+    corrupt_pending()
+        .lock()
+        .map(|set| set.contains(path))
+        .unwrap_or(false)
+}
+
+/// 解析失败时把原文件改名为 `<原名>.corrupt-<unix秒>`，登记「损坏待修复」标记，
+/// 并返回给上层的错误文案。绝不按空数据继续，也绝不删除用户原始数据文件。
+pub fn quarantine_corrupt(path: &Path, reason: &str) -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "data".to_string());
+    let backup = path.with_file_name(format!("{file_name}.corrupt-{stamp}"));
+    if let Err(err) = fs::rename(path, &backup) {
+        return format!(
+            "解析 {} 失败（{reason}），且无法隔离原文件：{err}",
+            path.display()
+        );
+    }
+    if let Ok(mut set) = corrupt_pending().lock() {
+        set.insert(path.to_path_buf());
+    }
+    prune_corrupt_backups(path, &file_name);
+    eprintln!(
+        "[forui] tunneldeck: 解析 {} 失败（{reason}），已隔离为 {}",
+        path.display(),
+        backup.display()
+    );
+    format!(
+        "解析 {} 失败（{reason}）；原文件已隔离为 {}，本次进程内不会覆盖它，请修复后重启应用",
+        path.display(),
+        backup.display()
+    )
+}
+
+/// 只清理本模块自己产生的 `<原名>.corrupt-*` 备份，保留最新 [`CORRUPT_BACKUP_KEEP`] 份。
+fn prune_corrupt_backups(path: &Path, file_name: &str) {
+    let Some(dir) = path.parent() else { return };
+    let prefix = format!("{file_name}.corrupt-");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut backups: Vec<(u64, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_file()).unwrap_or(false))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let stamp = name.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((stamp, entry.path()))
+        })
+        .collect();
+    if backups.len() <= CORRUPT_BACKUP_KEEP {
+        return;
+    }
+    backups.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old) in backups.split_off(CORRUPT_BACKUP_KEEP) {
+        if let Err(err) = fs::remove_file(&old) {
+            eprintln!(
+                "[forui] tunneldeck: 清理旧损坏备份 {} 失败: {err}",
+                old.display()
+            );
+        }
+    }
+}
+
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    if is_corrupt_pending(path) {
+        return Err(format!(
+            "{} 解析失败已被隔离，本次进程内拒绝覆盖；请修复或恢复 .corrupt-* 备份后重启应用",
+            path.display()
+        ));
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("创建目录失败 {}: {err}", parent.display()))?;

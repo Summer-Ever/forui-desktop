@@ -11,16 +11,32 @@ fn main() {
     if takeover {
         app_lib::instance::signal_ready();
     }
-    if !app_lib::instance::claim_primary(takeover) {
+    let outcome = app_lib::instance::claim_primary(takeover);
+    if outcome != app_lib::instance::ClaimOutcome::Primary {
         if takeover {
-            let text: Vec<u16> = "无法完成管理员重启：前一个 Tenon 尚未退出。\0".encode_utf16().collect();
+            // 接管失败（20 秒内旧实例未退出 / 事件对象不可用）必须报错并以非零
+            // 退出码结束，避免调用方把「没重启成功」当成成功。
+            let message = match outcome {
+                app_lib::instance::ClaimOutcome::PreviousStillRunning => {
+                    "无法完成管理员重启：前一个 Tenon 尚未退出。\0"
+                }
+                _ => "无法完成管理员重启：单实例事件不可用。\0",
+            };
+            let text: Vec<u16> = message.encode_utf16().collect();
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     std::ptr::null_mut(), text.as_ptr(), windows_sys::w!("Tenon 榫卯"), 0x10);
             }
+            eprintln!("[forui] instance: 管理员重启失败（{outcome:?}）");
+            std::process::exit(1);
         }
+        // 普通二次启动：已唤起已有实例，正常退出（退出码 0，行为不变）。
         return;
     }
+    // 主实例已确定：先处理「待完成自启注册」标记（仅用户此前打开过自启开关时存在），
+    // 再在提权运行时自愈开机自启任务（任务计划 /RL HIGHEST，登录时无 UAC）。
+    app_lib::instance::complete_pending_autostart();
+    app_lib::instance::heal_autostart_task();
     app_lib::run();
 }
 

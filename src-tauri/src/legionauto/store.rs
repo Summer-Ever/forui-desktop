@@ -8,9 +8,9 @@
 //! 所有公开函数都不加锁嵌套：需要读写的调用方自己拿 `state()` 的锁，
 //! 只有 `load()` 会在内部加锁（因此不要在持锁时调用 `load()`）。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -297,6 +297,22 @@ pub fn save_rules(st: &Inner) -> Result<(), String> {
     write_json(&rules_path(), &st.rules)
 }
 
+/// 只有序列化结果与磁盘上现有内容不同时才落盘。
+///
+/// 策略：内容比对（而不是最小写入间隔）——命中时间戳每次都变，间隔策略仍会周期性
+/// 重写；比对策略在规则内容没变时一次磁盘写都不发生，规则被改动时立刻写。
+pub fn save_rules_if_changed(st: &Inner) -> Result<bool, String> {
+    let path = rules_path();
+    let text = serde_json::to_string_pretty(&st.rules).map_err(|err| err.to_string())?;
+    if let Ok(existing) = fs::read_to_string(&path) {
+        if existing == text {
+            return Ok(false);
+        }
+    }
+    write_atomic(&path, &text)?;
+    Ok(true)
+}
+
 pub fn save_state(st: &Inner) -> Result<(), String> {
     write_json(
         &state_path(),
@@ -316,36 +332,113 @@ pub fn append_jsonl<T: Serialize>(path: &Path, value: &T) -> Result<(), String> 
         .append(true)
         .open(path)
         .map_err(|err| format!("打开 {} 失败：{err}", path.display()))?;
-    writeln!(file, "{line}").map_err(|err| format!("写入失败：{err}"))
+    writeln!(file, "{line}").map_err(|err| format!("写入失败：{err}"))?;
+    file.flush().map_err(|err| format!("写入失败：{err}"))
+}
+
+/// 日志文件大小上限：超过后只保留尾部若干字节的完整行。
+pub const LOGS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// 触发裁剪后保留的尾部字节数（按行边界截断）。
+pub const LOGS_KEEP_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 超过 `max_bytes` 时把文件裁到「最后约 `keep_bytes` 的完整行」。
+///
+/// 平时不读写整份文件：只有 `metadata` 超限才 seek 读尾部并原子重写一次。
+fn cap_jsonl_by_size(path: &Path, max_bytes: u64, keep_bytes: u64) -> Result<(), String> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(());
+    };
+    let len = meta.len();
+    if len <= max_bytes {
+        return Ok(());
+    }
+    let start = len.saturating_sub(keep_bytes);
+    let mut file = fs::File::open(path)
+        .map_err(|err| format!("打开 {} 失败：{err}", path.display()))?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(|err| format!("定位 {} 失败：{err}", path.display()))?;
+    let mut buffer = Vec::with_capacity(keep_bytes as usize + 1);
+    file.read_to_end(&mut buffer)
+        .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?;
+    // 从文件中段开始时第一行大概率被截断：丢弃到第一个换行为止，只留完整行。
+    if start > 0 {
+        match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(pos) => {
+                buffer.drain(..=pos);
+            }
+            None => buffer.clear(),
+        }
+    }
+    let mut body = String::from_utf8_lossy(&buffer).to_string();
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    write_atomic(path, &body)
 }
 
 /// 依次读出 JSONL 里能解析的行；`take > 0` 时只取最后 take 条。
+///
+/// 按行流式读取（`BufReader::lines`），不再 `read_to_string` 整份文件；
+/// `take > 0` 时用定长窗口，内存占用与文件大小无关。
 pub fn read_jsonl<T: DeserializeOwned>(path: &Path, take: usize) -> Vec<T> {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(file) = fs::File::open(path) else {
         return Vec::new();
     };
-    let mut out: Vec<T> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    if take > 0 && out.len() > take {
-        out = out.split_off(out.len() - take);
+    let reader = BufReader::new(file);
+    if take > 0 {
+        let mut window: VecDeque<T> = VecDeque::with_capacity(take.min(4096));
+        for line in reader.lines() {
+            let Ok(line) = line else { continue };
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<T>(&line) {
+                if window.len() == take {
+                    window.pop_front();
+                }
+                window.push_back(value);
+            }
+        }
+        return window.into_iter().collect();
+    }
+    let mut out: Vec<T> = Vec::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<T>(&line) {
+            out.push(value);
+        }
     }
     out
 }
 
 /// 行数超过上限的两倍时才裁剪，避免每次追加都重写整份文件。
+///
+/// 按行流式读取：只在窗口里保留最后 `keep` 行，并用总行数判断是否需要裁剪。
 pub fn trim_jsonl(path: &Path, keep: usize) -> Result<(), String> {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(file) = fs::File::open(path) else {
         return Ok(());
     };
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-    if lines.len() <= keep.saturating_mul(2) {
+    let reader = BufReader::new(file);
+    let mut window: VecDeque<String> = VecDeque::with_capacity(keep.max(1));
+    let mut total = 0usize;
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        if line.trim().is_empty() {
+            continue;
+        }
+        total += 1;
+        if window.len() == keep.max(1) {
+            window.pop_front();
+        }
+        window.push_back(line);
+    }
+    if total <= keep.saturating_mul(2) {
         return Ok(());
     }
-    let start = lines.len() - keep;
-    let mut body = lines[start..].join("\n");
+    let mut body = window.into_iter().collect::<Vec<_>>().join("\n");
     body.push('\n');
     write_atomic(path, &body)
 }
@@ -358,8 +451,10 @@ pub fn log(level: LegionLogLevel, scope: &str, message: &str) {
         scope: scope.to_string(),
         message: message.to_string(),
     };
-    let _ = append_jsonl(&logs_path(), &line);
-    let _ = trim_jsonl(&logs_path(), LOGS_CAP);
+    let path = logs_path();
+    // 单行追加（不重写整份文件）；只有体积超过上限时才做一次尾部裁剪。
+    let _ = append_jsonl(&path, &line);
+    let _ = cap_jsonl_by_size(&path, LOGS_MAX_BYTES, LOGS_KEEP_BYTES);
     let tag = match level {
         LegionLogLevel::Info => "info",
         LegionLogLevel::Warn => "warn",
@@ -422,6 +517,57 @@ pub fn push_event(
 pub fn events_all() -> Result<Vec<LegionEventRecord>, String> {
     ensure_dir()?;
     Ok(read_jsonl::<LegionEventRecord>(&events_path(), 0))
+}
+
+/// `day` 为空/None 时只返回的最近事件条数。
+pub const EVENTS_RECENT_CAP: usize = 2000;
+
+/// 按本地日（`YYYY-MM-DD`，与前端 `dayKeyOf` 一致）流式过滤事件。
+///
+/// - `day = Some("2026-12-15")`：只返回该本地日的事件（磁盘上限约 8000 行，逐行解析，
+///   不再 `read_to_string` 构造全量 Vec）；
+/// - `day` 为空或 `None`：只返回最近 [`EVENTS_RECENT_CAP`] 条。
+pub fn events_for_day(day: Option<&str>) -> Result<Vec<LegionEventRecord>, String> {
+    ensure_dir()?;
+    let Ok(file) = fs::File::open(events_path()) else {
+        return Ok(Vec::new());
+    };
+    let reader = BufReader::new(file);
+    let day = day.map(str::trim).filter(|value| !value.is_empty());
+    match day {
+        Some(day) => {
+            let mut out: Vec<LegionEventRecord> = Vec::new();
+            for line in reader.lines() {
+                let Ok(line) = line else { continue };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(event) = serde_json::from_str::<LegionEventRecord>(&line) {
+                    if win::local_day_key(&event.at).as_deref() == Some(day) {
+                        out.push(event);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        None => {
+            let mut window: VecDeque<LegionEventRecord> =
+                VecDeque::with_capacity(EVENTS_RECENT_CAP.min(4096));
+            for line in reader.lines() {
+                let Ok(line) = line else { continue };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(event) = serde_json::from_str::<LegionEventRecord>(&line) {
+                    if window.len() == EVENTS_RECENT_CAP {
+                        window.pop_front();
+                    }
+                    window.push_back(event);
+                }
+            }
+            Ok(window.into_iter().collect())
+        }
+    }
 }
 
 pub fn log_tail(lines: usize) -> Result<Vec<LegionLogLine>, String> {

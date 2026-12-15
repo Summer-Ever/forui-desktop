@@ -24,12 +24,83 @@ mod tunneldeck;
 // 窗口尺寸记忆也在本文件：状态文件 app_config_dir()/window-state.json（逻辑像素），
 // 启动时在 win.show() 之前恢复，Resized/Moved 事件 500ms 防抖写盘，最小化不写。
 //
-// 开机自启 + 静默启动设置（任务三）：自启项是 HKCU\...\Run 下值名 "Tenon"，
-// 静默开关持久化在 app_config_dir()/app-settings.json；命令为 settings_get /
-// settings_set_autostart / settings_set_silent。
+// 开机自启 + 静默启动设置（任务三）：自启项统一由 `tunneldeck::login_item`
+// 实现（HKCU\...\Run 下值名固定为 "ForuiDesktop"，数据为 `"<exe>" --autostart`），
+// 设置页与 TunnelDeck 的 td_set_auto_start 共用同一个开关；静默开关持久化在
+// app_config_dir()/app-settings.json；命令为 settings_get / settings_set_autostart /
+// settings_set_silent。
 
 /// 退出已经发起时置 true，CloseRequested 不再拦截（重复退出直接忽略）。
 static QUITTING: AtomicBool = AtomicBool::new(false);
+
+// ===== 后台线程生命周期（统一停止信号） =====
+// 进程内后台线程：窗口状态防抖写盘线程、AssetVault 监听线程、LegionAuto 采样线程、
+// 会话事件消费线程。隐藏到托盘只「暂停轮询」，退出时才真正停止并尽量 join。
+/// 统一停止信号：置 true 后所有受管后台线程自行退出。
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// 停止信号已广播（幂等，避免 exit_app 与 RunEvent::Exit 各广播一次）。
+static SHUTDOWN_SIGNALED: AtomicBool = AtomicBool::new(false);
+/// 单个线程的 join 超时；超时只记日志，绝不卡死退出。
+const JOIN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// 窗口状态防抖写盘线程的句柄，供退出路径 join。
+static SAVER_HANDLE: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
+
+/// 广播统一停止信号（只置位，不阻塞）：可从 UI 线程安全调用。
+fn signal_background_shutdown() {
+  if SHUTDOWN_SIGNALED.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  SHUTDOWN.store(true, Ordering::SeqCst);
+  assetvault::watch::stop_all();
+  legionauto::sampler::stop();
+  eprintln!("[forui] 后台停止信号已广播");
+}
+
+/// 带超时 join：超时只记日志，由进程退出回收，避免退出卡死。
+fn join_with_timeout(handle: std::thread::JoinHandle<()>, name: &str) {
+  let (tx, rx) = mpsc::channel();
+  let spawned = std::thread::Builder::new()
+    .name(format!("{name}-join"))
+    .spawn(move || {
+      let _ = tx.send(handle.join().is_ok());
+    });
+  if spawned.is_err() {
+    eprintln!("[forui] {name}: join 线程创建失败，交由进程退出回收");
+    return;
+  }
+  match rx.recv_timeout(JOIN_TIMEOUT) {
+    Ok(true) => eprintln!("[forui] {name} 线程已停止"),
+    Ok(false) => eprintln!("[forui] {name} 线程 join 时 panic"),
+    Err(_) => eprintln!(
+      "[forui] {name} 线程等待 {} ms 未退出，交由进程退出回收",
+      JOIN_TIMEOUT.as_millis()
+    ),
+  }
+}
+
+/// 停止并回收后台线程；只在 RunEvent::Exit 调用（不在 UI 事件里阻塞）。
+fn shutdown_background_threads() {
+  signal_background_shutdown();
+  session_events::shutdown();
+  if let Some(slot) = SAVER_HANDLE.get() {
+    if let Ok(mut guard) = slot.lock() {
+      if let Some(handle) = guard.take() {
+        join_with_timeout(handle, "forui-window-state");
+      }
+    }
+  }
+  legionauto::sampler::join_timeout(JOIN_TIMEOUT);
+}
+
+/// 隐藏到托盘时暂停后台轮询，窗口重新显示时恢复（线程本身保留）。
+fn set_background_paused(paused: bool) {
+  assetvault::watch::set_paused(paused);
+  legionauto::sampler::set_paused(paused);
+  eprintln!(
+    "[forui] 后台轮询{}（assetvault watch / legionauto sampler）",
+    if paused { "已暂停" } else { "已恢复" }
+  );
+}
 
 /// 崩溃日志固定写到 %LOCALAPPDATA%\Forui\crash.log；LOCALAPPDATA 缺失时仅 stderr。
 fn crash_log_path() -> Option<std::path::PathBuf> {
@@ -94,6 +165,15 @@ fn install_panic_hook() {
   }));
 }
 
+/// 窗口重新显示时恢复后台轮询；退出流程中不再恢复。
+/// 单实例唤醒（instance.rs）让窗口重新可见时也走这里，避免绕过 show_main_window
+/// 后 assetvault watch / legionauto sampler 一直停在托盘暂停状态。
+pub(crate) fn resume_background_pollers() {
+  if !SHUTDOWN.load(Ordering::SeqCst) {
+    set_background_paused(false);
+  }
+}
+
 /// 显示并聚焦主窗口；托盘左键与菜单「打开主界面」共用。
 fn show_main_window(app: &tauri::AppHandle) {
   if let Some(win) = app.get_webview_window("main") {
@@ -101,6 +181,8 @@ fn show_main_window(app: &tauri::AppHandle) {
     let _ = win.show();
     let _ = win.set_focus();
   }
+  // 窗口重新显示：恢复被隐藏到托盘时暂停的后台轮询（退出流程中不再恢复）。
+  resume_background_pollers();
 }
 
 /// 统一退出路径：托盘「退出」与 `close_to_tray=false` 的关窗都走这里。
@@ -120,6 +202,9 @@ fn exit_app(app: &tauri::AppHandle) {
     write_window_state(app, &win);
   }
   tunneldeck::commands::shutdown_all_processes_now();
+  // 广播统一停止信号（只置位，不阻塞 UI 线程）；真正的 join 在 RunEvent::Exit。
+  // 必须在写完窗口状态之后广播，避免防抖写盘线程与本次同步写盘竞争。
+  signal_background_shutdown();
   eprintln!(
     "[forui] exit_app: 强制结束 cloudflared 用时 {} ms",
     started.elapsed().as_millis()
@@ -358,7 +443,13 @@ fn spawn_window_state_saver(app: AppHandle) {
   let spawned = std::thread::Builder::new()
     .name("forui-window-state".to_string())
     .spawn(move || {
-      while rx.recv().is_ok() {
+      // 每 250ms 醒一次检查统一停止信号；停止后不再写盘并退出线程。
+      while !SHUTDOWN.load(Ordering::SeqCst) {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+          Ok(()) => {}
+          Err(RecvTimeoutError::Timeout) => continue,
+          Err(RecvTimeoutError::Disconnected) => return,
+        }
         loop {
           match rx.recv_timeout(SAVE_DEBOUNCE) {
             Ok(()) => continue,
@@ -366,13 +457,22 @@ fn spawn_window_state_saver(app: AppHandle) {
             Err(RecvTimeoutError::Disconnected) => return,
           }
         }
+        if SHUTDOWN.load(Ordering::SeqCst) {
+          return;
+        }
         if let Some(win) = app.get_webview_window("main") {
           write_window_state(&app, &win);
         }
       }
     });
-  if let Err(err) = spawned {
-    eprintln!("[forui] window-state saver thread spawn failed: {err}");
+  match spawned {
+    Ok(handle) => {
+      let slot = SAVER_HANDLE.get_or_init(|| Mutex::new(None));
+      if let Ok(mut guard) = slot.lock() {
+        *guard = Some(handle);
+      }
+    }
+    Err(err) => eprintln!("[forui] window-state saver thread spawn failed: {err}"),
   }
 }
 
@@ -386,14 +486,6 @@ fn schedule_window_state_save() {
 // 自启开关以注册表 HKCU\...\Run 为准（settings_get 每次实时读，不做内存缓存）；
 // 静默启动开关持久化在 app_config_dir()/app-settings.json（{"silentStart":bool}），
 // 与 window-state.json 分开存放，互不影响。所有写盘失败只 eprintln!，不 panic。
-
-const AUTOSTART_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// Run-value name is derived from `productName` so Tenon and
-/// Tenon Impose keep independent autostart entries.
-fn autostart_value_name(app: &AppHandle) -> String {
-  app.package_info().name.clone()
-}
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct AppSettings {
@@ -464,79 +556,40 @@ fn save_app_settings(app: &AppHandle, settings: AppSettings) {
   }
 }
 
-/// 实时读注册表：Run 键下存在以当前产品名命名的值即视为已开启自启。
-fn autostart_enabled(app: &AppHandle) -> bool {
-  let value_name = autostart_value_name(app);
-  std::process::Command::new("reg")
-    .args(["query", AUTOSTART_RUN_KEY, "/v", &value_name])
-    .output()
-    .map(|out| out.status.success())
-    .unwrap_or(false)
+/// 实时读注册表（唯一实现见 `tunneldeck::login_item`，值名固定 ForuiDesktop）。
+fn autostart_enabled() -> bool {
+  tunneldeck::login_item::enabled()
 }
 
-/// 写/删注册表自启项。debug 构建拒绝写入，避免把 target\debug\forui_tauri.exe 塞进用户注册表。
-fn set_autostart_reg(app: &AppHandle, enabled: bool) -> Result<(), String> {
-  let value_name = autostart_value_name(app);
+/// 写/删注册表自启项，统一委托 `tunneldeck::login_item`。
+/// debug 构建拒绝写入，避免把 target\debug\forui_tauri.exe 塞进用户注册表。
+fn set_autostart_reg(enabled: bool) -> Result<(), String> {
   #[cfg(debug_assertions)]
   {
-    let _ = (app, enabled, value_name);
+    let _ = enabled;
     return Err("开发模式不支持开机自启（请用 release 安装包验证）".to_string());
   }
   #[cfg(not(debug_assertions))]
   {
-    if !enabled && !autostart_enabled(app) {
-      return Ok(()); // 已经不存在，删除视为成功
-    }
-    let exe = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
-    let output = if enabled {
-      // 值数据形如 "D:\Tenon\tenon.exe" --autostart
-      let data = format!("\"{}\" --autostart", exe.display());
-      std::process::Command::new("reg")
-        .args([
-          "add",
-          AUTOSTART_RUN_KEY,
-          "/v",
-          &value_name,
-          "/t",
-          "REG_SZ",
-          "/d",
-          &data,
-          "/f",
-        ])
-        .output()
-    } else {
-      std::process::Command::new("reg")
-        .args(["delete", AUTOSTART_RUN_KEY, "/v", &value_name, "/f"])
-        .output()
-    };
-    match output {
-      Ok(out) if out.status.success() => Ok(()),
-      Ok(out) => Err(format!(
-        "reg {:?} failed (exit {:?}): {}",
-        if enabled { "add" } else { "delete" },
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr).trim()
-      )),
-      Err(err) => Err(format!("reg spawn failed: {err}")),
-    }
+    tunneldeck::login_item::apply(enabled)
   }
 }
 
 #[tauri::command]
 fn settings_get(app: AppHandle) -> SettingsSnapshot {
   SettingsSnapshot {
-    autostart: autostart_enabled(&app),
+    autostart: autostart_enabled(),
     silent_start: read_app_settings(&app).silent_start,
   }
 }
 
 #[tauri::command]
 fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot, String> {
-  set_autostart_reg(&app, enabled)?;
+  set_autostart_reg(enabled)?;
   let settings = read_app_settings(&app);
   save_app_settings(&app, settings);
   Ok(SettingsSnapshot {
-    autostart: autostart_enabled(&app),
+    autostart: autostart_enabled(),
     silent_start: settings.silent_start,
   })
 }
@@ -547,7 +600,7 @@ fn settings_set_silent(app: AppHandle, enabled: bool) -> Result<SettingsSnapshot
   settings.silent_start = enabled;
   save_app_settings(&app, settings);
   Ok(SettingsSnapshot {
-    autostart: autostart_enabled(&app),
+    autostart: autostart_enabled(),
     silent_start: settings.silent_start,
   })
 }
@@ -640,7 +693,7 @@ fn setup_tray(app: &tauri::App) {
 pub fn run() {
   install_panic_hook();
 
-  tauri::Builder::default()
+  let built = tauri::Builder::default()
     .invoke_handler(tauri::generate_handler![
       settings_get,
       settings_set_autostart,
@@ -751,6 +804,8 @@ pub fn run() {
           write_window_state(&window.app_handle(), &win);
         }
         let _ = window.hide();
+        // 隐藏到托盘（默认行为不变）：只暂停后台轮询，线程保留，进程常驻。
+        set_background_paused(true);
       }
       _ => {}
     })
@@ -782,6 +837,8 @@ pub fn run() {
           // 恢复最大化时 Windows 的 ShowWindow(SW_MAXIMIZE) 可能把隐藏窗口显示出来，
           // 无头模式再藏一次，保证屏幕上不弹窗（最大化状态本身不受影响）。
           let _ = win.hide();
+          // 静默/托盘启动时窗口不可见：后台轮询先暂停，等窗口显示时恢复。
+          set_background_paused(true);
           eprintln!("[forui] hidden start (--tray/--silent/FORUI_HIDDEN) -> window stays hidden");
         }
       }
@@ -807,12 +864,25 @@ pub fn run() {
 
       Ok(())
     })
-    .build(tauri::generate_context!())
-    .expect("error while building tauri application")
-    .run(|_app, event| {
-      // 进程退出前收尾：杀掉由本进程拉起的 cloudflared 子进程，避免孤儿隧道。
-      if let tauri::RunEvent::Exit = event {
-        tunneldeck::commands::shutdown_all_processes();
-      }
-    });
+    .build(tauri::generate_context!());
+
+  // 构建失败不再 panic（启动即崩、无日志）：记录到 stderr 与 crash.log 后以非零码退出。
+  let app = match built {
+    Ok(app) => app,
+    Err(err) => {
+      let message = format!("[forui] tauri application build failed: {err}");
+      eprintln!("{message}");
+      append_crash_log(&format!("\n===== Forui build failure =====\n{message}\n"));
+      std::process::exit(1);
+    }
+  };
+
+  app.run(|_app, event| {
+    // 进程退出前收尾：停止并尽量 join 后台线程（带超时，绝不卡死退出），
+    // 再杀掉由本进程拉起的 cloudflared 子进程，避免孤儿隧道。
+    if let tauri::RunEvent::Exit = event {
+      shutdown_background_threads();
+      tunneldeck::commands::shutdown_all_processes();
+    }
+  });
 }

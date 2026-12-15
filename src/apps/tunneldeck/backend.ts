@@ -5,12 +5,14 @@
  *   进程、读写 YAML、tail 日志、探测运行时。
  * - 开发实现：`mock-backend.ts`，用内存状态 + localStorage 复现同一套语义。
  *
- * 只有“命令未注册”（Rust 侧还没接线）才降级到 mock；其它错误一律抛给页面，
- * 由错误条展示，避免把真实的启动失败伪装成成功。
+ * 只有“命令未注册”（Rust 侧还没接线，Tauri 原文 `Command td_xxx not found`）
+ * 才降级到 mock，且**仅限开发预览**（`import.meta.env.DEV && !isTauriHost()`）；
+ * release 构建直接用 Tauri 后端，永不降级。其它错误一律抛给页面，由错误条展示，
+ * 避免把真实的启动失败伪装成成功。
  */
 import { isTauriHost } from "@/lib/tauri-host";
+import { notify } from "@/lib/notify";
 
-import { createMockBackend } from "./mock-backend";
 import { createTauriBackend } from "./tauri-backend";
 import type {
   CleanupReport,
@@ -79,25 +81,58 @@ export interface TunnelDeckBackend {
   cleanupLeftovers(pids: readonly number[]): Promise<CleanupReport>;
 }
 
-/** Tauri 在命令未注册时抛出的错误（"Command td_xxx not found"）。 */
+/**
+ * Tauri 在命令未注册时抛出的原始文案，逐字匹配：
+ * `Command td_xxx not found`（大小写敏感、整串锚定）。
+ * 不再接受 unknown / not registered / 未实现 / 没有找到 之类的泛化文案，
+ * 免得把真实的业务故障误判成“命令没接线”。
+ */
+const TAURI_UNKNOWN_COMMAND = /^Command td_[a-z0-9_]+ not found$/;
+
 function isUnknownCommand(error: unknown): boolean {
   const message =
     error instanceof Error ? error.message : String(error ?? "");
-  if (/\btd_[a-z_]+\b/i.test(message)) {
-    return /not found|unknown|not registered|未实现|没有找到/i.test(message);
+  return TAURI_UNKNOWN_COMMAND.test(message.trim());
+}
+
+/** 降级发生时同时写控制台与 UI 通知通道，绝不静默。 */
+function announceDegraded(error: unknown): void {
+  const reason = error instanceof Error ? error.message : String(error ?? "");
+  console.error(
+    "[tunneldeck] Tauri 命令尚未注册，已降级到本地 mock 后端（仅开发预览）",
+    error,
+  );
+  notify({
+    destructive: true,
+    title: "已降级到本地 mock 后端",
+    description: `Tauri 命令未注册：${reason || "未知错误"}。当前显示的是演示数据。`,
+  });
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("tunneldeck:backend-degraded", {
+        detail: { reason },
+      }),
+    );
   }
-  return /unknown command|command not found|not registered/i.test(message);
 }
 
 /**
- * 首次调用返回“未知命令”时永久切到 mock（仅限 Rust 未接线的开发期）；
- * 业务错误（凭据缺失、隧道不存在等）照常抛出，页面显示可操作的错误条。
+ * 首次调用返回“未知命令”时切到 mock（仅限 `import.meta.env.DEV && !isTauriHost()`
+ * 的开发预览；release 不会构造这个包装器）。业务错误（凭据缺失、隧道不存在等）
+ * 照常抛出，页面显示可操作的错误条。
+ *
+ * `fallback` 是惰性加载器：mock-backend 只在真正降级时才被动态 import，
+ * 且整段代码在 release 构建里被 `import.meta.env.DEV` 静态消除。
  */
 function withMockFallback(
   primary: TunnelDeckBackend,
-  fallback: TunnelDeckBackend,
+  fallback: () => Promise<TunnelDeckBackend>,
+  /** 开发预览里根本没有 Tauri 宿主，primary 必然失败：此时任何失败都降级。 */
+  hostMissing: boolean,
 ): TunnelDeckBackend {
   let active: TunnelDeckBackend = primary;
+  let degraded = false;
+  let loading: Promise<TunnelDeckBackend> | null = null;
 
   async function run<T>(
     call: (backend: TunnelDeckBackend) => Promise<T>,
@@ -105,13 +140,12 @@ function withMockFallback(
     try {
       return await call(active);
     } catch (error) {
-      if (active === primary && isUnknownCommand(error)) {
-        console.warn(
-          "[tunneldeck] Tauri 命令尚未注册，已降级到本地 mock 后端",
-          error,
-        );
-        active = fallback;
-        return call(fallback);
+      if (!degraded && (isUnknownCommand(error) || hostMissing)) {
+        degraded = true;
+        announceDegraded(error);
+        loading ??= fallback();
+        active = await loading;
+        return call(active);
       }
       throw error;
     }
@@ -153,11 +187,20 @@ function withMockFallback(
 
 let backend: TunnelDeckBackend | null = null;
 
+/** 只在开发预览里用：mock-backend 通过动态 import 加载，不进 release 主包。 */
+function loadMockBackend(): Promise<TunnelDeckBackend> {
+  return import("./mock-backend").then((mod) => mod.createMockBackend());
+}
+
 export function getBackend(): TunnelDeckBackend {
   if (backend) return backend;
-  const mock = createMockBackend();
-  backend = isTauriHost()
-    ? withMockFallback(createTauriBackend(), mock)
-    : mock;
+  const primary = createTauriBackend();
+  // 仅开发预览（DEV 且不在 Tauri 宿主里）允许降级；release 直接用 Tauri 后端，
+  // `import.meta.env.DEV` 在生产构建里是常量 false，整段分支（含 mock 的动态
+  // import）会被静态消除，产物不含 mock-backend。
+  backend =
+    import.meta.env.DEV && !isTauriHost()
+      ? withMockFallback(primary, loadMockBackend, true)
+      : primary;
   return backend;
 }

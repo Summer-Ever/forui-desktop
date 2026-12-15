@@ -15,15 +15,19 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 #[cfg(windows)]
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
+};
 #[cfg(windows)]
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, ResetEvent, SetEvent,
+    WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 
 #[cfg(windows)]
@@ -55,12 +59,60 @@ impl Drop for EventSecurity {
     }
 }
 
+/// 取当前进程令牌的用户 SID 字符串（`S-1-5-21-…`）。
+/// UAC 提权前后用户 SID 不变，因此同一用户的中等完整性进程与管理员进程
+/// 拿到的是同一个 SID，跨用户则是不同的 SID。
+#[cfg(windows)]
+fn current_user_sid() -> Option<String> {
+    unsafe {
+        let mut token: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut needed: u32 = 0;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            CloseHandle(token);
+            return None;
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+        let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text as *mut std::ffi::c_void);
+        Some(sid)
+    }
+}
+
 /// 命名事件默认带创建者的完整性标签，管理员实例创建的 High 标签会把普通
 /// 权限启动器挡在 OpenEvent 之外。显式给会话内事件低标签和写权限，确保
 /// 普通双击能唤起管理员窗口；事件本身不承载路径或参数。
+///
+/// DACL 只授予 **当前用户 SID** 完全控制（不再给 Everyone / WD）：
+/// 同一用户启动的第二个实例（无论是否提权）SID 相同，仍可 OpenEvent 唤醒
+/// 旧实例；其他登录用户与其他会话被拒绝，无法向本实例注入激活信号。
 #[cfg(windows)]
 fn event_security() -> Option<EventSecurity> {
-    let sddl = wide("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
+    let sid = current_user_sid()?;
+    let sddl = wide(&format!("D:P(A;;GA;;;{sid})S:(ML;;NW;;;LW)"));
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     let ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -123,8 +175,23 @@ fn create_event(name: &str, manual: bool) -> Result<(windows_sys::Win32::Foundat
     Ok((handle, exists))
 }
 
+/// 抢占结果：区分「正常唤起已有实例」与「接管等待超时 / 事件不可用」，
+/// 让 `--elevated-restart` 的失败不再以退出码 0 静默结束。
 #[cfg(windows)]
-fn claim_named(name: &str, takeover_after: Option<Duration>) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    /// 本进程成为唯一主实例。
+    Primary,
+    /// 已有实例收到激活信号，本进程正常退出。
+    SignaledExisting,
+    /// 接管模式下旧实例在超时内没有释放事件。
+    PreviousStillRunning,
+    /// 事件对象本身不可用（CreateEventW / 安全描述符失败）。
+    Unavailable,
+}
+
+#[cfg(windows)]
+fn claim_named(name: &str, takeover_after: Option<Duration>) -> ClaimOutcome {
     let started = Instant::now();
     loop {
         match create_event(name, false) {
@@ -133,28 +200,28 @@ fn claim_named(name: &str, takeover_after: Option<Duration>) -> bool {
                 if old != 0 {
                     unsafe { CloseHandle(old as *mut std::ffi::c_void) };
                 }
-                return true;
+                return ClaimOutcome::Primary;
             }
             Ok((handle, true)) => {
                 if takeover_after.is_none() {
                     // 普通二次启动只负责唤起已有窗口，绝不抢占它的事件或数据目录。
                     signal_handle(handle);
                     unsafe { CloseHandle(handle) };
-                    return false;
+                    return ClaimOutcome::SignaledExisting;
                 }
                 // 接管模式：旧实例收到退出请求后关闭句柄；短暂重试，不向旧实例
                 // 提前发激活信号，否则旧实例可能在退出前把窗口重新显示出来。
                 unsafe { CloseHandle(handle) };
                 if started.elapsed() >= takeover_after.unwrap_or_default() {
                     eprintln!("[forui] instance: 等待前一个实例退出超时");
-                    return false;
+                    return ClaimOutcome::PreviousStillRunning;
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
             Err(code) => {
                 // 没有可靠事件时宁可由操作系统拒绝第二个进程，也不能悄悄开双实例。
                 eprintln!("[forui] instance: CreateEventW failed ({code})");
-                return false;
+                return ClaimOutcome::Unavailable;
             }
         }
     }
@@ -162,7 +229,7 @@ fn claim_named(name: &str, takeover_after: Option<Duration>) -> bool {
 
 /// 抢占主实例事件。`wait_for_previous_exit` 仅用于已经过用户授权的显式提权重启。
 #[cfg(windows)]
-pub fn claim_primary(wait_for_previous_exit: bool) -> bool {
+pub fn claim_primary(wait_for_previous_exit: bool) -> ClaimOutcome {
     claim_named(
         ACTIVATION_NAME,
         wait_for_previous_exit.then(|| Duration::from_secs(20)),
@@ -194,6 +261,8 @@ pub fn install_watcher(app: tauri::AppHandle) {
                         let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false);
                         if !hidden {
                             let _ = win.show();
+                            // 窗口已重新可见：与 show_main_window 一致恢复托盘期间暂停的后台轮询。
+                            crate::resume_background_pollers();
                         }
                         let _ = win.set_focus();
                     }
@@ -248,6 +317,28 @@ pub fn wait_for_takeover(timeout: Duration) -> bool {
     }
 }
 
+/// 提权实例启动后自愈开机自启任务：任务不存在或 `/TR` 与当前 exe 不一致时才更新，
+/// 一致则不重写；未提权时直接返回（注册 `/RL HIGHEST` 任务需要管理员权限）。
+///
+/// `tunneldeck` 在 lib 内是私有模块，所以由本模块把入口转出给 `main.rs` 调用。
+#[cfg(windows)]
+pub fn heal_autostart_task() {
+    crate::tunneldeck::login_item::heal_if_needed();
+}
+
+#[cfg(not(windows))]
+pub fn heal_autostart_task() {}
+
+/// 主实例启动时处理「待完成自启注册」标记：已提权则自动注册，未提权则清除标记。
+/// 任何情况下都不会主动请求提权（启动时不弹 UAC）。
+#[cfg(windows)]
+pub fn complete_pending_autostart() {
+    crate::tunneldeck::login_item::complete_pending_autostart();
+}
+
+#[cfg(not(windows))]
+pub fn complete_pending_autostart() {}
+
 /// 通过 UAC 重新启动同一个已安装可执行文件；不接收任意路径/命令行参数。
 #[cfg(windows)]
 pub fn relaunch_elevated() -> Result<(), String> {
@@ -294,12 +385,12 @@ mod tests {
     #[test]
     fn second_claim_signals_without_becoming_primary() {
         let name = format!("Local\\Tenon.InstanceTest.{}", std::process::id());
-        assert!(claim_named(&name, None));
+        assert_eq!(claim_named(&name, None), ClaimOutcome::Primary);
         let raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
         assert_ne!(raw, 0);
         let handle = raw as windows_sys::Win32::Foundation::HANDLE;
         // 仍由测试持有原句柄时，第二次 claim 必须失败并留下激活信号。
-        assert!(!claim_named(&name, None));
+        assert_eq!(claim_named(&name, None), ClaimOutcome::SignaledExisting);
         let result = unsafe { WaitForSingleObject(handle, 0) };
         assert_eq!(result, WAIT_OBJECT_0);
         unsafe { CloseHandle(handle) };
@@ -309,16 +400,22 @@ mod tests {
     #[test]
     fn takeover_retries_while_the_first_instance_is_alive() {
         let name = format!("Local\\Tenon.TakeoverTest.{}", std::process::id());
-        assert!(claim_named(&name, None));
+        assert_eq!(claim_named(&name, None), ClaimOutcome::Primary);
         let raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
         assert_ne!(raw, 0);
         let handle = raw as windows_sys::Win32::Foundation::HANDLE;
         let started = Instant::now();
-        assert!(!claim_named(&name, Some(Duration::from_millis(120))));
+        assert_eq!(
+            claim_named(&name, Some(Duration::from_millis(120))),
+            ClaimOutcome::PreviousStillRunning
+        );
         assert!(started.elapsed() >= Duration::from_millis(120));
         unsafe { CloseHandle(handle) };
         // 旧实例释放后，同样带接管标志的实例可以成为唯一主实例。
-        assert!(claim_named(&name, Some(Duration::from_millis(120))));
+        assert_eq!(
+            claim_named(&name, Some(Duration::from_millis(120))),
+            ClaimOutcome::Primary
+        );
         let new_raw = ACTIVATION_EVENT.swap(0, Ordering::AcqRel);
         assert_ne!(new_raw, 0);
         unsafe { CloseHandle(new_raw as windows_sys::Win32::Foundation::HANDLE) };

@@ -347,12 +347,12 @@ pub async fn td_save_settings(settings: TunnelDeckSettings) -> Result<TunnelDeck
         let mut state = store::deck()?;
         ensure_loaded(&mut state)?;
         let next = store::clamp_settings(settings);
-        // launch_at_login 是系统级副作用：先真正写/删 HKCU Run 项，失败就让整次
-        // 保存失败，避免界面显示「已开启」而注册表里没有。
-        if next.launch_at_login {
-            super::login_item::apply(true)?;
-        } else if state.settings.launch_at_login {
-            super::login_item::apply(false)?;
+        // launch_at_login 是系统级副作用：只在期望值与系统实时状态（任务/旧 Run 项是否存在）
+        // 不一致时才真正写/删，失败就让整次保存失败，避免界面显示「已开启」而系统里没有。
+        // 不能拿存储值做基准：存储值与现实分叉时（存储 true+任务缺失、存储 false+任务已存在）
+        // 会漏掉必要的 apply；另外自启已开启时保存无关设置不再重复触发 UAC 提权。
+        if next.launch_at_login != super::login_item::enabled() {
+            super::login_item::apply(next.launch_at_login)?;
         }
         state.settings = next;
         state.detect_cache = None;

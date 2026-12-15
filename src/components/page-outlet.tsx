@@ -13,6 +13,13 @@ import { findPage, PAGES, type RegisteredPage } from "@/lib/page-meta";
  * visit inside an application, so the page under the overlay keeps its scroll
  * position and any selection state.
  */
+/**
+ * 子页浮层打开期间派发的挂起事件。父页保持挂载（保留滚动位置与本地状态），
+ * 但订阅了轮询的页面/store 需要据此暂停自己的定时器，避免父子两条轮询并行。
+ * `detail.suspended === false` 表示浮层已关闭，可以恢复。
+ */
+export const PARENT_SUSPENDED_EVENT = "page-outlet:parent-suspended";
+
 export function PageOutlet({
   route,
   settingsFocus,
@@ -31,6 +38,23 @@ export function PageOutlet({
   const [dirty, setDirty] = React.useState(false);
   React.useEffect(() => setDirty(false), [overlayPath]);
   const markDirty = React.useCallback((value: boolean) => setDirty(value), []);
+
+  // 浮层打开期间父页保持挂载，但必须停掉自己的轮询：广播挂起/恢复事件，
+  // 并在父页容器上打 data-suspended，供订阅方（store / 页面）判断。
+  const parentPath = parent?.path ?? null;
+  const suspended = Boolean(parentPath && overlayPath);
+  React.useEffect(() => {
+    if (!suspended || typeof window === "undefined") return;
+    const detail = { parentPath, suspended: true };
+    window.dispatchEvent(new CustomEvent(PARENT_SUSPENDED_EVENT, { detail }));
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent(PARENT_SUSPENDED_EVENT, {
+          detail: { parentPath, suspended: false },
+        }),
+      );
+    };
+  }, [suspended, parentPath]);
 
   if (!page) return null;
 
@@ -53,7 +77,10 @@ export function PageOutlet({
 
   return (
     <>
-      {renderPage(parent)}
+      {/* 父页保持挂载（滚动位置/本地状态不丢），但标记为挂起并广播事件。 */}
+      <div data-suspended="true" data-parent-path={parent.path} className="contents">
+        {renderPage(parent)}
+      </div>
       <PageOverlay
         open
         parentPath={parent.path}

@@ -187,11 +187,14 @@ export default function TunnelDeckLogsPage() {
   React.useEffect(() => {
     if (!tunnelId) return;
     saveLogTunnelId(tunnelId);
-    void tunnelDeckActions.loadLogs(tunnelId, true);
-    if (paused) return;
-    const timer = window.setInterval(() => {
+    // 页面不可见时不拉取；paused 时不建立轮询（保留原有「paused 停止」行为）。
+    const pull = () => {
+      if (document.hidden) return;
       void tunnelDeckActions.loadLogs(tunnelId, true);
-    }, 2000);
+    };
+    pull();
+    if (paused) return;
+    const timer = window.setInterval(pull, 2000);
     return () => window.clearInterval(timer);
   }, [tunnelId, paused, clearedAt]);
 

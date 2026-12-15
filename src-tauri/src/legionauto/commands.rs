@@ -266,13 +266,12 @@ pub fn legion_settings_save(settings: LegionSettings) -> Result<LegionResult, St
     Ok(LegionResult::ok(detail))
 }
 
-/// 返回全部事件；按「本地日」的过滤交给前端（`dayKeyOf`），
-/// 因为 UTC 日与本地日跨零点时不一致，后端过滤会漏记录。
+/// 按「本地日」过滤事件：后端逐行流式读取 `events.jsonl` 并按本地日（与前端
+/// `dayKeyOf` 同一口径）过滤；`day` 为空/缺省时只返回最近 2000 条。
 #[tauri::command]
-pub fn legion_history_day(day: String) -> Result<Vec<LegionEventRecord>, String> {
+pub fn legion_history_day(day: Option<String>) -> Result<Vec<LegionEventRecord>, String> {
     store::load()?;
-    let _ = day;
-    store::events_all()
+    store::events_for_day(day.as_deref())
 }
 
 #[tauri::command]

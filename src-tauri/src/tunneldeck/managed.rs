@@ -56,18 +56,20 @@ pub fn ledger_path(paths: &DeckPaths) -> PathBuf {
     paths.managed_file()
 }
 
-/// 读账本；文件缺失或损坏都按空账本继续（不能让坏 JSON 阻止应用启动）。
-pub fn load(paths: &DeckPaths) -> Vec<ManagedRecord> {
+/// 读账本；文件缺失按空账本继续。
+///
+/// 解析失败**不再按空账本继续**（那会让后续 [`save`] 覆盖用户数据）：原文件先被隔离为
+/// `<原名>.corrupt-<unix秒>`，并登记「损坏待修复」标记，本次进程内 [`save`] 一律拒绝写该路径。
+/// 与 [`super::store::read_json_optional`] 的行为保持一致。
+pub fn load(paths: &DeckPaths) -> Result<Vec<ManagedRecord>, String> {
     let path = ledger_path(paths);
     match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<Vec<ManagedRecord>>(&raw).unwrap_or_else(|err| {
-            eprintln!(
-                "[forui] tunneldeck: 解析 {} 失败（按空账本继续）: {err}",
-                path.display()
-            );
-            Vec::new()
-        }),
-        Err(_) => Vec::new(),
+        Ok(raw) => match serde_json::from_str::<Vec<ManagedRecord>>(&raw) {
+            Ok(records) => Ok(records),
+            Err(err) => Err(super::store::quarantine_corrupt(&path, &err.to_string())),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(format!("读取 {} 失败: {err}", path.display())),
     }
 }
 
@@ -621,7 +623,7 @@ mod tests {
             },
         ];
         save(&paths, &records).unwrap();
-        assert_eq!(load(&paths), records);
+        assert_eq!(load(&paths).unwrap(), records);
         assert_eq!(
             ledger_path(&paths),
             dir.join("managed-processes.json")
@@ -633,7 +635,7 @@ mod tests {
         assert_eq!(state.ledger.len(), 1);
         assert_eq!(state.ledger[0].pid, 11);
         // prune 已落盘：重新读盘只剩活着的 PID。
-        assert_eq!(load(&paths).len(), 1);
+        assert_eq!(load(&paths).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

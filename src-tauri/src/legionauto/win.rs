@@ -7,8 +7,9 @@
 use std::ffi::c_void;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, SYSTEMTIME};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
@@ -174,6 +175,58 @@ pub fn iso_utc(secs: i64) -> String {
 
 pub fn iso_now() -> String {
     iso_utc(now_unix())
+}
+
+/// Howard Hinnant 的 days_from_civil：公历年月日 → Unix 天数。
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = if month > 2 { month as i64 - 3 } else { month as i64 + 9 };
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// 本机当前时区相对 UTC 的偏移（秒）。用 `GetLocalTime` 与当前 Unix 秒相减得到，
+/// 不新增 windows-sys feature（该 API 已在已启用的 SystemInformation 里）。
+pub fn local_utc_offset_secs() -> i64 {
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut local) };
+    let local_as_utc = days_from_civil(local.wYear as i64, local.wMonth as u32, local.wDay as u32)
+        * 86_400
+        + local.wHour as i64 * 3_600
+        + local.wMinute as i64 * 60
+        + local.wSecond as i64;
+    local_as_utc - now_unix()
+}
+
+/// 解析本模块写出的 UTC ISO（`YYYY-MM-DDTHH:MM:SS[.mmm]Z`）→ Unix 秒。
+pub fn iso_to_unix(iso: &str) -> Option<i64> {
+    let iso = iso.trim();
+    let (date, rest) = iso.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: u32 = date_parts.next()?.parse().ok()?;
+    let day: u32 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let clock = rest.trim_end_matches('Z');
+    let clock = clock.split('.').next()?;
+    let mut clock_parts = clock.split(':');
+    let hour: i64 = clock_parts.next()?.parse().ok()?;
+    let minute: i64 = clock_parts.next()?.parse().ok()?;
+    let second: i64 = clock_parts.next().unwrap_or("0").parse().ok()?;
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// 事件时间戳 → 本地日 `YYYY-MM-DD`（与前端 `dayKeyOf` 一致）。
+pub fn local_day_key(iso: &str) -> Option<String> {
+    let secs = iso_to_unix(iso)? + local_utc_offset_secs();
+    let days = secs.div_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// Howard Hinnant 的 civil_from_days：把 Unix 天数还原成公历年月日。

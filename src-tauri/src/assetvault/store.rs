@@ -24,7 +24,9 @@ fn library_path(root: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("库根为空，无法定位 assetvault-library.json".to_string());
     }
-    Ok(PathBuf::from(trimmed).join(LIBRARY_FILE))
+    // 库根以后端登记为准：已登记直接放行，未登记按「首次设置」规则校验并登记。
+    let root_path = crate::assetvault::ops::guard::resolve_library_root(trimmed)?;
+    Ok(root_path.join(LIBRARY_FILE))
 }
 
 /// `assetvault_load_library`：读整份库 JSON；`None` 表示这个库还没有写过盘。

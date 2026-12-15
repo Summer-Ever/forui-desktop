@@ -43,13 +43,34 @@ pub fn available() -> bool {
     value
 }
 
+/// 模式切换的最小触发间隔：间隔内的重复命中直接拒绝，不再 spawn powershell 跑 WMI。
+pub const MIN_SWITCH_INTERVAL: Duration = Duration::from_secs(10);
+static LAST_SWITCH: Mutex<Option<Instant>> = Mutex::new(None);
+
 pub fn set_mode(mode: PowerMode) -> Result<String, String> {
     static WRITE: Mutex<()> = Mutex::new(());
     if !win::is_elevated() {
         return Err("权限不足，切换联想性能模式需要以管理员身份运行 Tenon".into());
     }
     let _guard = WRITE.lock().map_err(|_| "模式切换线程异常")?;
+    // 能力探测复用 available() 的 30 秒缓存：缓存有效期内不会重复起 powershell 探测。
+    if !available() {
+        return Err("联想 WMI 能力探测未通过，未切换模式".into());
+    }
+    if let Ok(last) = LAST_SWITCH.lock() {
+        if let Some(at) = *last {
+            if at.elapsed() < MIN_SWITCH_INTERVAL {
+                return Err(format!(
+                    "距上次模式切换不足 {} 秒，已忽略本次切换",
+                    MIN_SWITCH_INTERVAL.as_secs()
+                ));
+            }
+        }
+    }
     run(Some(mode))?;
+    if let Ok(mut last) = LAST_SWITCH.lock() {
+        *last = Some(Instant::now());
+    }
     Ok(format!("已读回{}", power::mode_label(mode)))
 }
 

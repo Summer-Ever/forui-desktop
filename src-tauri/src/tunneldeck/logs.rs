@@ -1,8 +1,9 @@
 //! cloudflared 输出日志：追加写入与尾部按行读取。
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use super::store;
 use super::types::{LogLevel, LogStream, RuntimeLogLine};
@@ -11,22 +12,97 @@ const DEFAULT_MAX_LINES: usize = 2000;
 /// 设置项 `log_buffer_lines` 的允许上限（与 `store::clamp_settings` 的 100–5000 一致）。
 pub const MAX_READ_LINES: usize = 5000;
 const MAX_READ_BYTES: u64 = 1024 * 1024; // 1 MiB
+/// 日志文件大小上限：超过后只保留尾部若干字节的完整行。
+pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// 触发裁剪后保留的尾部字节数（按行边界截断）。
+pub const LOG_KEEP_BYTES: u64 = 2 * 1024 * 1024;
+
+type WriterSlot = Option<(PathBuf, BufWriter<File>)>;
+
+fn writer_slot() -> &'static Mutex<WriterSlot> {
+    static SLOT: OnceLock<Mutex<WriterSlot>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn drop_cached_writer() {
+    if let Ok(mut slot) = writer_slot().lock() {
+        *slot = None;
+    }
+}
 
 pub fn append_line(path: &Path, stream: StreamKind, line: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("创建日志目录失败 {}: {err}", parent.display()))?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|err| format!("打开日志失败 {}: {err}", path.display()))?;
     let iso = store::iso_now();
     // 只留 HH:MM:SS.mmm，日期放在行首的 ISO 里太噪。
     let clock = iso.get(11..).unwrap_or(&iso).trim_end_matches('Z');
-    writeln!(file, "[{clock}] [{}] {}", stream.as_str(), line)
-        .map_err(|err| format!("写入日志失败 {}: {err}", path.display()))
+    let mut slot = writer_slot()
+        .lock()
+        .map_err(|_| "日志写入锁已中毒（内部错误）".to_string())?;
+    // 复用已打开的句柄（BufWriter），不再每行 open+append+close。
+    let reuse = slot
+        .as_ref()
+        .is_some_and(|(cached, _)| cached.as_path() == path);
+    if !reuse {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|err| format!("打开日志失败 {}: {err}", path.display()))?;
+        *slot = Some((path.to_path_buf(), BufWriter::new(file)));
+    }
+    let (_, writer) = slot.as_mut().expect("writer slot just filled");
+    writeln!(writer, "[{clock}] [{}] {}", stream.as_str(), line)
+        .and_then(|_| writer.flush())
+        .map_err(|err| format!("写入日志失败 {}: {err}", path.display()))?;
+    drop(slot);
+    cap_size(path)
+}
+
+/// 超过 [`LOG_MAX_BYTES`] 时裁到「最后约 [`LOG_KEEP_BYTES`] 的完整行」。
+///
+/// 只在超限时读尾部并原子重写一次；裁剪前必须丢掉缓存句柄（rename 后旧 fd 指向旧文件）。
+fn cap_size(path: &Path) -> Result<(), String> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(());
+    };
+    let len = meta.len();
+    if len <= LOG_MAX_BYTES {
+        return Ok(());
+    }
+    drop_cached_writer();
+    let start = len.saturating_sub(LOG_KEEP_BYTES);
+    let mut file =
+        File::open(path).map_err(|err| format!("打开日志失败 {}: {err}", path.display()))?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(|err| format!("定位日志失败 {}: {err}", path.display()))?;
+    let mut buffer = Vec::with_capacity(LOG_KEEP_BYTES as usize + 1);
+    file.read_to_end(&mut buffer)
+        .map_err(|err| format!("读取日志失败 {}: {err}", path.display()))?;
+    drop(file);
+    if start > 0 {
+        match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(pos) => {
+                buffer.drain(..=pos);
+            }
+            None => buffer.clear(),
+        }
+    }
+    let mut body = String::from_utf8_lossy(&buffer).to_string();
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    let temp = path.with_extension("log.tmp");
+    fs::write(&temp, body).map_err(|err| format!("写入日志失败 {}: {err}", temp.display()))?;
+    fs::rename(&temp, path).map_err(|err| {
+        format!(
+            "替换失败 {} -> {}: {err}",
+            temp.display(),
+            path.display()
+        )
+    })
 }
 
 pub fn clear(path: &Path) -> Result<(), String> {
@@ -34,6 +110,7 @@ pub fn clear(path: &Path) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|err| format!("创建日志目录失败 {}: {err}", parent.display()))?;
     }
+    drop_cached_writer();
     File::create(path)
         .map(|_| ())
         .map_err(|err| format!("清空日志失败 {}: {err}", path.display()))

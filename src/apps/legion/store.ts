@@ -118,6 +118,34 @@ let inFlight: Promise<void> | null = null;
 let settingsRevision = 0;
 let savingSettings = false;
 let lastToday = dayKeyOf();
+/** 上一次成功写入快照的廉价指纹；未变化时轮询不再 setState、不再重算统计。 */
+let lastFingerprint: string | null = null;
+
+/** 追加型列表的廉价指纹：条数 + 首尾标识/时间戳，不做全量序列化。 */
+function listKey(items: readonly { id?: string; at?: string }[]): string {
+  if (items.length === 0) return "0";
+  const first = items[0];
+  const last = items[items.length - 1];
+  return `${items.length}|${first.id ?? ""}|${first.at ?? ""}|${last.id ?? ""}|${last.at ?? ""}`;
+}
+
+function fingerprintOf(
+  day: string,
+  status: unknown,
+  rules: unknown,
+  settings: unknown,
+  events: readonly { id?: string; at?: string }[],
+  logs: readonly { id?: string; at?: string }[],
+): string {
+  return [
+    day,
+    JSON.stringify(status),
+    JSON.stringify(rules),
+    JSON.stringify(settings),
+    listKey(events),
+    listKey(logs),
+  ].join("#");
+}
 
 /** 拉全量快照：设置优先（日志行数依赖它），其余并行。 */
 export function refreshLegion(): Promise<void> {
@@ -129,7 +157,10 @@ export function refreshLegion(): Promise<void> {
   lastToday = today;
   const revision = settingsRevision;
   const firstLoad = snapshot.status === null;
-  update(firstLoad ? { loading: true, error: null } : { refreshing: true, error: null });
+  const requestDay = snapshot.day;
+  // 后台轮询不再先写 refreshing（那本身就是一次 setState/重渲染）；
+  // 只有首屏才进入 loading。
+  if (firstLoad) update({ loading: true, error: null });
 
   inFlight = (async () => {
     try {
@@ -139,15 +170,30 @@ export function refreshLegion(): Promise<void> {
         api.legionRules(),
       ]);
       const [events, logs] = await Promise.all([
-        api.legionHistoryDay(snapshot.day),
+        api.legionHistoryDay(requestDay),
         api.legionLogTail(Math.max(20, Math.min(settings.logLines, 500))),
       ]);
+      const nextSettings =
+        revision === settingsRevision && !savingSettings ? settings : snapshot.settings;
+      const fingerprint = fingerprintOf(
+        requestDay,
+        status,
+        rules,
+        nextSettings,
+        events,
+        logs,
+      );
+      const flagsDirty =
+        snapshot.loading || snapshot.refreshing || snapshot.eventsLoading || snapshot.error !== null;
+      // 指纹未变且没有需要收敛的标志位：不 setState、不重算统计。
+      if (fingerprint === lastFingerprint && !flagsDirty) return;
+      lastFingerprint = fingerprint;
       update({
-        ...(revision === settingsRevision && !savingSettings ? { settings } : {}),
+        settings: nextSettings,
         status,
         rules,
         events,
-        stats: computeDayStats(events, snapshot.day),
+        stats: computeDayStats(events, requestDay),
         logs,
         loading: false,
         refreshing: false,
@@ -158,6 +204,7 @@ export function refreshLegion(): Promise<void> {
     } catch (error) {
       const message = errorText(error);
       log("error", "LegionAuto", `读取状态失败：${message}`);
+      lastFingerprint = null;
       update({ loading: false, refreshing: false, eventsLoading: false, error: message });
     } finally {
       inFlight = null;

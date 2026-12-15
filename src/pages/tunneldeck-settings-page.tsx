@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { notify } from "@/lib/notify";
+import { readStartupSettings } from "@/lib/startup-settings";
 
 import { tunnelDeckActions, useTunnelDeck } from "@/apps/tunneldeck/store";
 import {
@@ -82,6 +83,29 @@ export default function TunnelDeckSettingsPage() {
   const [detecting, setDetecting] = React.useState(false);
   const [loggingIn, setLoggingIn] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  // 「开机启动」显示的是系统实时状态（settings_get → login_item::enabled()），
+  // 不是存储值：任务没注册时开关必须是关的，避免「显示已开启但没注册」的假状态。
+  // null = 读不到（浏览器/命令缺失），退回存储值。
+  const [liveAutostart, setLiveAutostart] = React.useState<boolean | null>(null);
+  const autostartTouched = React.useRef(false);
+
+  const refreshAutostart = React.useCallback(async () => {
+    try {
+      const startup = await readStartupSettings();
+      setLiveAutostart(startup.autostart);
+    } catch {
+      setLiveAutostart(null);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshAutostart();
+  }, [refreshAutostart]);
+
+  // 用户没动过这个开关时以实时状态为准；动过就以用户意图为准。
+  const autostartChecked = autostartTouched.current
+    ? draft.launchAtLogin
+    : (liveAutostart ?? draft.launchAtLogin);
 
   const dirty = React.useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(deck.settings),
@@ -159,8 +183,18 @@ export default function TunnelDeckSettingsPage() {
     setSaving(true);
     setSaveError(null);
     try {
-      await tunnelDeckActions.saveSettings(draft);
+      // 用户没动过「开机启动」时按实时状态回写，避免 draft 里残留的存储值让后端
+      // 再次执行 apply（真值与存储分叉时以真值为准）。
+      const payload = {
+        ...draft,
+        launchAtLogin: autostartTouched.current
+          ? draft.launchAtLogin
+          : (liveAutostart ?? draft.launchAtLogin),
+      };
+      await tunnelDeckActions.saveSettings(payload);
       userEdited.current = false;
+      autostartTouched.current = false;
+      await refreshAutostart();
       notify({ title: "设置已保存" });
     } catch (error) {
       setSaveError(errorText(error));
@@ -310,11 +344,20 @@ export default function TunnelDeckSettingsPage() {
         <Tile
           icon={<Power aria-hidden="true" />}
           title="开机启动"
-          subtitle="登录 Windows 后自动运行（写入 HKCU Run，带 --tray 直接驻留托盘）。"
+          subtitle={
+            liveAutostart === null
+              ? "登录 Windows 后自动运行（写入 HKCU Run，带 --tray 直接驻留托盘）。"
+              : autostartChecked
+                ? "登录 Windows 后自动运行（当前系统已注册开机自启任务）。"
+                : "登录 Windows 后自动运行（当前系统未注册开机自启任务）。"
+          }
           suffix={
             <Switch
-              checked={draft.launchAtLogin}
-              onCheckedChange={(checked) => patch({ launchAtLogin: checked })}
+              checked={autostartChecked}
+              onCheckedChange={(checked) => {
+                autostartTouched.current = true;
+                patch({ launchAtLogin: checked });
+              }}
               aria-label="开机启动"
             />
           }

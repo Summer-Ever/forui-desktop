@@ -89,10 +89,79 @@ function messageOf(error: unknown): string {
 let initialized = false;
 let refreshing = false;
 let pollTimer: number | null = null;
+/** 上一次写入状态的快照指纹；未变化时轮询不 commit（不触发重渲染）。 */
+let lastSnapshotFingerprint: string | null = null;
+
+function snapshotFingerprint(snapshot: {
+  tunnels: unknown;
+  settings: unknown;
+  cloudflared: unknown;
+}): string {
+  return JSON.stringify([snapshot.tunnels, snapshot.settings, snapshot.cloudflared]);
+}
+
+/** 日志行的廉价指纹：条数 + 首尾 id/at，不做全量序列化。 */
+let lastLogsFingerprint: string | null = null;
+
+function logsFingerprint(lines: readonly RuntimeLogLine[]): string {
+  if (lines.length === 0) return "0";
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  return `${lines.length}|${first.id}|${first.at}|${last.id}|${last.at}`;
+}
+
+/**
+ * page-outlet.tsx 在子页浮层打开期间广播的挂起事件名（见
+ * src/components/page-outlet.tsx 的 `PARENT_SUSPENDED_EVENT`）。
+ * 这里只按字面量订阅，避免 store 反向依赖组件模块。
+ */
+const PARENT_SUSPENDED_EVENT = "page-outlet:parent-suspended";
+
+/**
+ * 当前被浮层挂起的 tunneldeck 父页路径集合。挂起期间不启动/立即停止 2 秒轮询，
+ * 浮层关闭（suspended === false）后按原节奏恢复。
+ */
+const suspendedParents = new Set<string>();
+let suspendListenerAttached = false;
+
+/** 只有 tunneldeck 自己的父页才与本 store 相关。 */
+function isOwnParentPath(path: unknown): path is string {
+  return typeof path === "string" && path.startsWith("/tunneldeck");
+}
+
+function onParentSuspended(event: Event): void {
+  const detail = (
+    event as CustomEvent<{ parentPath?: string | null; suspended?: boolean }>
+  ).detail;
+  const parentPath = detail?.parentPath ?? null;
+  if (!isOwnParentPath(parentPath)) return;
+  if (detail?.suspended) suspendedParents.add(parentPath);
+  else suspendedParents.delete(parentPath);
+  syncPolling();
+}
+
+/**
+ * 订阅重新建立时（首个子订阅者）从 DOM 补齐当前挂起状态：
+ * page-outlet 会在父页容器上打 `data-suspended` / `data-parent-path`，
+ * 这样即使错过了事件派发也不会在浮层打开期间恢复轮询。
+ */
+function detectSuspendedFromDom(): void {
+  if (typeof document === "undefined") return;
+  const nodes = document.querySelectorAll(
+    '[data-suspended="true"][data-parent-path]',
+  );
+  nodes.forEach((node) => {
+    const path = node.getAttribute("data-parent-path");
+    if (isOwnParentPath(path)) suspendedParents.add(path);
+  });
+}
 
 function startPolling(): void {
   if (pollTimer !== null || typeof window === "undefined") return;
+  // 父页被浮层挂起：不启动定时器（恢复时由 syncPolling 统一启动）。
+  if (suspendedParents.size > 0) return;
   pollTimer = window.setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
     void refresh();
   }, 2000);
 }
@@ -103,11 +172,30 @@ function stopPolling(): void {
   pollTimer = null;
 }
 
+/**
+ * 定时器的唯一收敛点：只有「有订阅者且没有父页被挂起」时才允许存在一条轮询。
+ * startPolling 自带 `pollTimer !== null` 守卫，所以恢复后不会累积第二条。
+ */
+function syncPolling(): void {
+  if (listeners.size === 0 || suspendedParents.size > 0) stopPolling();
+  else startPolling();
+}
+
 async function refresh(): Promise<void> {
   if (refreshing) return;
   refreshing = true;
   try {
     const snapshot = await getBackend().snapshot();
+    const fingerprint = snapshotFingerprint(snapshot);
+    // 指纹未变且没有需要收敛的状态/错误：不 commit（不触发订阅者重渲染）。
+    if (
+      fingerprint === lastSnapshotFingerprint &&
+      state.status === "ready" &&
+      state.error === null
+    ) {
+      return;
+    }
+    lastSnapshotFingerprint = fingerprint;
     commit({
       status: "ready",
       error: null,
@@ -118,6 +206,7 @@ async function refresh(): Promise<void> {
     });
   } catch (error) {
     const message = messageOf(error);
+    lastSnapshotFingerprint = null;
     // 已经有数据时保留页面，只把错误挂在 banner 上，避免轮询抖动清空列表。
     if (state.tunnels.length > 0) commit({ error: message });
     else commit({ status: "error", error: message });
@@ -134,11 +223,26 @@ function ensureLoaded(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  if (listeners.size === 1 && typeof window !== "undefined") {
+    detectSuspendedFromDom();
+    if (!suspendListenerAttached) {
+      window.addEventListener(PARENT_SUSPENDED_EVENT, onParentSuspended);
+      suspendListenerAttached = true;
+    }
+  }
   ensureLoaded();
-  startPolling();
+  syncPolling();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) stopPolling();
+    if (listeners.size === 0) {
+      stopPolling();
+      if (suspendListenerAttached && typeof window !== "undefined") {
+        window.removeEventListener(PARENT_SUSPENDED_EVENT, onParentSuspended);
+        suspendListenerAttached = false;
+      }
+      // 最后一个订阅者卸载后丢弃挂起状态，避免残留标记永久挡住后续轮询。
+      suspendedParents.clear();
+    }
   };
 }
 
@@ -277,6 +381,7 @@ export const tunnelDeckActions = {
       try {
         const lines = await getBackend().readLog(viewing, LOG_FETCH_LIMIT);
         if (state.logsFor === viewing) {
+          lastLogsFingerprint = logsFingerprint(lines);
           commit({ logs: lines, logsStatus: "ready", logsError: null });
         }
       } catch {
@@ -288,24 +393,38 @@ export const tunnelDeckActions = {
 
   async loadLogs(id: string, silent = false): Promise<void> {
     if (!silent || state.logsFor !== id) {
+      lastLogsFingerprint = null;
       commit({ logsFor: id, logsStatus: "loading", logsError: null });
     }
     try {
       const lines = await getBackend().readLog(id, LOG_FETCH_LIMIT);
       if (state.logsFor !== id) return;
+      const fingerprint = logsFingerprint(lines);
+      // 指纹未变且状态已就绪：不 commit（轮询不再触发整页重渲染）。
+      if (
+        fingerprint === lastLogsFingerprint &&
+        state.logsStatus === "ready" &&
+        state.logsError === null
+      ) {
+        return;
+      }
+      lastLogsFingerprint = fingerprint;
       commit({ logs: lines, logsStatus: "ready", logsError: null });
     } catch (error) {
       if (state.logsFor !== id) return;
+      lastLogsFingerprint = null;
       commit({ logsStatus: "error", logsError: messageOf(error) });
     }
   },
 
   async clearLogs(id: string): Promise<void> {
     await getBackend().clearLog(id);
+    lastLogsFingerprint = null;
     if (state.logsFor === id) commit({ logs: [] });
   },
 
   logsFor(id: string | null): void {
+    lastLogsFingerprint = null;
     commit({ logsFor: id, logs: [], logsStatus: "idle", logsError: null });
   },
 

@@ -90,6 +90,8 @@ pub async fn assetvault_import_library(
 }
 
 pub(crate) fn export_library(root: &str, dest_dir: &str) -> Result<ExportReport, String> {
+    // 库根以后端登记为准；导出目录不得是系统关键目录，也不得是库根本身或其上级。
+    let root_path = crate::assetvault::ops::guard::resolve_library_root(root)?;
     let Some(text) = store::load(root)? else {
         return Err("当前库还没有落盘文件，先导入素材或等待一次自动保存".to_string());
     };
@@ -99,7 +101,7 @@ pub(crate) fn export_library(root: &str, dest_dir: &str) -> Result<ExportReport,
     if dest_raw.is_empty() {
         return Err("导出目录为空".to_string());
     }
-    let dest = PathBuf::from(dest_raw);
+    let dest = crate::assetvault::ops::guard::guard_export_dir(dest_raw)?;
     std::fs::create_dir_all(&dest)
         .map_err(|err| format!("创建导出目录失败 ({}): {err}", dest.display()))?;
 
@@ -112,7 +114,7 @@ pub(crate) fn export_library(root: &str, dest_dir: &str) -> Result<ExportReport,
     write_file(&target, text.as_bytes())?;
 
     let (thumb_files, thumb_bytes, skipped_thumbs) =
-        copy_tree(&Path::new(root).join("thumbs"), &dest.join("thumbs"))?;
+        copy_tree(&root_path.join("thumbs"), &dest.join("thumbs"))?;
     let count = |key: &str| -> u64 {
         value
             .get(key)
@@ -168,6 +170,20 @@ pub(crate) fn import_library(root: &str, src_json: &str, mode: &str) -> Result<I
         return Err("这不是 AssetVault 库文件（缺少 assets / projects 数组）".to_string());
     }
 
+    // 入库前校验：assets[].path 必须规范化、真实存在，且不在系统关键目录及其上级。
+    // 校验全部通过后才允许备份/写盘，失败即整体拒绝，不做部分导入。
+    if let Some(assets) = incoming.get("assets").and_then(Value::as_array) {
+        for (index, asset) in assets.iter().enumerate() {
+            let Some(raw) = asset.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            crate::assetvault::ops::guard::guard_import_asset_path(raw)
+                .map_err(|reason| format!("导入文件第 {} 条资产路径被拒绝: {reason}", index + 1))?;
+        }
+    }
+    // 库根以后端登记为准。
+    let root_path = crate::assetvault::ops::guard::resolve_library_root(root)?;
+
     let mode_norm = if mode.trim() == "replace" {
         "replace"
     } else {
@@ -216,7 +232,7 @@ pub(crate) fn import_library(root: &str, src_json: &str, mode: &str) -> Result<I
     let thumb_files = if let Some(parent) = src_path.parent() {
         let source = parent.join("thumbs");
         if source.is_dir() {
-            copy_tree(&source, &Path::new(root).join("thumbs"))?.0
+            copy_tree(&source, &root_path.join("thumbs"))?.0
         } else {
             0
         }
@@ -516,6 +532,20 @@ mod tests {
         dir
     }
 
+    /// 库根必须先按护栏规则登记；只做内存登记，避免测试写用户的登记文件。
+    fn library_root(tag: &str) -> PathBuf {
+        let dir = unique_dir(tag);
+        crate::assetvault::ops::guard::register_root_for_test(&dir);
+        dir
+    }
+
+    /// 导入校验要求 assets[].path 真实存在：测试必须先落地文件。
+    fn real_asset(dir: &Path, name: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, b"asset-bytes").expect("write asset file");
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn merge_dedupes_by_path_size_mtime_and_renumbers_ids() {
         let mut current = json!({
@@ -553,17 +583,18 @@ mod tests {
 
     #[test]
     fn export_then_import_merge_roundtrip_copies_thumbs_and_keeps_root() {
-        let root = unique_dir("src");
+        let root = library_root("src");
         let dest = unique_dir("export");
         let root_str = root.to_string_lossy().into_owned();
         let dest_str = dest.to_string_lossy().into_owned();
         std::fs::create_dir_all(root.join("thumbs").join("av")).unwrap();
         std::fs::write(root.join("thumbs").join("av").join("a1.webp"), b"webp-bytes").unwrap();
+        let asset_path = real_asset(&root, "x.bin");
         let library = json!({
             "version": 1,
             "settings": {"root": root_str, "ignoreRules": []},
             "projects": [],
-            "assets": [{"id": "a1", "path": "C:\\x.bin", "size": 10, "modifiedAt": 1}],
+            "assets": [{"id": "a1", "path": asset_path, "size": 10, "modifiedAt": 1}],
             "thumbnails": {"a1": {"assetId": "a1", "path": "thumbs/av/a1.webp"}},
             "revision": 2
         });
@@ -580,7 +611,7 @@ mod tests {
         assert_eq!(report.thumb_bytes, 10);
         assert!(dest.join("thumbs").join("av").join("a1.webp").is_file());
 
-        let other = unique_dir("dest");
+        let other = library_root("dest");
         let other_str = other.to_string_lossy().into_owned();
         let imported = import_library(&other_str, &report.path, "merge").expect("import");
         assert_eq!(imported.mode, "merge");
@@ -599,7 +630,7 @@ mod tests {
 
     #[test]
     fn import_replace_backs_up_previous_library() {
-        let root = unique_dir("replace");
+        let root = library_root("replace");
         let src = unique_dir("replace-src");
         let root_str = root.to_string_lossy().into_owned();
         store::save(
@@ -608,9 +639,10 @@ mod tests {
         )
         .unwrap();
         let incoming_path = src.join("library.json");
+        let asset_path = real_asset(&src, "n.bin");
         std::fs::write(
             &incoming_path,
-            json!({"version":1,"settings":{"root":"E:\\x"},"projects":[],"assets":[{"id":"new","path":"C:\\n.bin","size":1,"modifiedAt":1}],"thumbnails":{}}).to_string(),
+            json!({"version":1,"settings":{"root":"E:\\x"},"projects":[],"assets":[{"id":"new","path":asset_path,"size":1,"modifiedAt":1}],"thumbnails":{}}).to_string(),
         )
         .unwrap();
 
@@ -630,13 +662,39 @@ mod tests {
 
     #[test]
     fn import_rejects_non_library_json() {
-        let root = unique_dir("bad");
+        let root = library_root("bad");
         let src = unique_dir("bad-src");
         let bad = src.join("bad.json");
         std::fs::write(&bad, "{\"hello\":1}").unwrap();
         let error = import_library(root.to_str().unwrap(), bad.to_str().unwrap(), "merge")
             .expect_err("not a library");
         assert!(error.contains("不是 AssetVault 库文件"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// 护栏语义：不存在的资产路径必须被整体拒绝，且不得写盘。
+    #[test]
+    fn import_rejects_asset_path_that_does_not_exist() {
+        let root = library_root("guard-missing");
+        let src = unique_dir("guard-missing-src");
+        let incoming = src.join("library.json");
+        let ghost = src.join("ghost.bin");
+        std::fs::write(
+            &incoming,
+            json!({"version":1,"settings":{"root":root.to_string_lossy()},"projects":[],
+                "assets":[{"id":"a1","path":ghost.to_string_lossy(),"size":1,"modifiedAt":1}],
+                "thumbnails":{}}).to_string(),
+        )
+        .unwrap();
+
+        let error = import_library(root.to_str().unwrap(), incoming.to_str().unwrap(), "merge")
+            .expect_err("missing asset path must be rejected");
+        assert!(error.contains("导入资产路径不存在"), "{error}");
+        assert!(
+            !root.join("assetvault-library.json").exists(),
+            "被拒绝的导入不得写盘"
+        );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&src);
     }
