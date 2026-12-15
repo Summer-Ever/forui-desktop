@@ -633,6 +633,13 @@ fn setup_tray(app: &tauri::App) {
       return;
     }
   };
+  let elevate_item = match MenuItem::with_id(app, "tray-elevate", "以管理员身份重启", true, None::<&str>) {
+    Ok(item) => item,
+    Err(err) => {
+      eprintln!("[forui] tray menu item 'tray-elevate' create failed: {err}");
+      return;
+    }
+  };
   let quit_item = match MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>) {
     Ok(item) => item,
     Err(err) => {
@@ -640,7 +647,7 @@ fn setup_tray(app: &tauri::App) {
       return;
     }
   };
-  let menu = match Menu::with_items(app, &[&open_item, &quit_item]) {
+  let menu = match Menu::with_items(app, &[&open_item, &elevate_item, &quit_item]) {
     Ok(menu) => menu,
     Err(err) => {
       eprintln!("[forui] tray menu create failed: {err}");
@@ -664,6 +671,23 @@ fn setup_tray(app: &tauri::App) {
     .show_menu_on_left_click(false)
     .on_menu_event(|app, event| match event.id.as_ref() {
       "tray-open" => show_main_window(app),
+      "tray-elevate" => {
+        // 复用启动时的同一条握手（READY 事件 + 30s 等待）；只请求一次，
+        // 拒绝 UAC / 握手超时都保留当前实例继续运行，不重试、不循环弹窗。
+        #[cfg(windows)]
+        {
+          if legionauto::win::is_elevated() {
+            eprintln!("[forui] tray menu 'tray-elevate': 当前已是管理员身份运行，无需重启");
+          } else {
+            let handle = app.clone();
+            match instance::request_elevated_restart(Duration::from_secs(30), move || exit_app(&handle))
+            {
+              Ok(()) => eprintln!("[forui] tray menu 'tray-elevate' -> 已请求管理员权限，新实例就绪后交接"),
+              Err(err) => eprintln!("[forui] tray menu 'tray-elevate' 请求失败，继续以普通权限运行：{err}"),
+            }
+          }
+        }
+      }
       "tray-quit" => {
         eprintln!("[forui] tray menu 'tray-quit' clicked -> exit_app");
         // 与 close_to_tray=false 的关窗路径共用 exit_app（同步写状态 + app.exit(0)）。

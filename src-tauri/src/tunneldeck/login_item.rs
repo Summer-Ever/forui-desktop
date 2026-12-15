@@ -52,6 +52,35 @@ pub fn create_args(exe: &Path) -> Vec<String> {
     ]
 }
 
+/// `schtasks /Run ...` 的参数（不含程序名）：立即运行已登记的任务，**不修改任务定义**。
+///
+/// 任务本身带 `/RL HIGHEST`，所以由任务计划程序拉起的实例直接拿到管理员令牌、不弹 UAC。
+/// 任务的动作命令行是固定的 `"<exe>" --autostart`，无法注入 `--elevated-restart`，
+/// 接管语义由 `instance` 模块的「接管请求」命名事件补齐（见 `instance::relaunch_via_task`）。
+pub fn run_args() -> Vec<String> {
+    vec!["/Run".to_string(), "/TN".to_string(), TASK_NAME.to_string()]
+}
+
+/// 立即运行已存在的自启任务。任务不存在 / 无权限 / 启动失败都返回 `Err`，
+/// 调用方据此退回 `runas`（UAC）路径。本函数只运行任务，不创建、不修改、不删除。
+#[cfg(windows)]
+pub fn run_task() -> Result<(), String> {
+    let output = run_schtasks(&run_args())?;
+    if !output.status.success() {
+        return Err(format!(
+            "schtasks /Run 失败（退出码 {:?}）: {}",
+            output.status.code(),
+            describe(&output)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn run_task() -> Result<(), String> {
+    Err("仅支持 Windows".to_string())
+}
+
 /// `schtasks /Delete ...` 的参数（不含程序名），只删固定任务名。
 pub fn delete_args() -> Vec<String> {
     vec![

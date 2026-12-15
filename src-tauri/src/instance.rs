@@ -34,6 +34,12 @@ use windows_sys::Win32::System::Threading::{
 const ACTIVATION_NAME: &str = "Local\\Tenon.SingleInstance.Activate.v1";
 #[cfg(windows)]
 const READY_NAME: &str = "Local\\Tenon.SingleInstance.ElevatedReady.v1";
+/// 「接管请求」事件：当前实例用 `schtasks /Run` 拉起免 UAC 的提权实例时，
+/// 因为任务动作命令行固定为 `"<exe>" --autostart`、**无法注入 `--elevated-restart`**，
+/// 所以用这个命名事件告诉被任务拉起的新实例「你是来接管本实例的」。
+/// 只有已提权的新实例会消费它（`consume_takeover_request`）。
+#[cfg(windows)]
+const TAKEOVER_REQUEST_NAME: &str = "Local\\Tenon.SingleInstance.TakeoverRequest.v1";
 #[cfg(windows)]
 const SYNCHRONIZE: u32 = 0x0010_0000;
 #[cfg(windows)]
@@ -50,6 +56,10 @@ static ACTIVATION_EVENT: AtomicIsize = AtomicIsize::new(0);
 /// `signal_ready()` 那边的 Create→Set→Close 一起消失。
 #[cfg(windows)]
 static READY_EVENT: AtomicIsize = AtomicIsize::new(0);
+
+/// 当前实例常驻持有的「接管请求」事件句柄（0 表示尚未创建）。
+#[cfg(windows)]
+static TAKEOVER_REQUEST_EVENT: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 struct EventSecurity {
@@ -413,10 +423,164 @@ pub fn relaunch_elevated() -> Result<(), String> {
     Ok(())
 }
 
+/// 免 UAC 提权路径：让已登记的 `/RL HIGHEST` 开机自启任务立刻运行一次。
+///
+/// 只在「任务存在 + 登记动作与当前 exe 一致」时才用，保证拉起的是当前程序；
+/// 本函数**不创建、不修改、不删除任务**（`login_item::run_task` 只有 `schtasks /Run`）。
+/// 任务动作固定为 `"<exe>" --autostart`，无法带 `--elevated-restart`，所以先置位
+/// 「接管请求」事件，由被拉起的提权实例在 `main()` 里消费并走与 `--elevated-restart`
+/// 等价的接管路径（`signal_ready` + `claim_primary(true)`）。
+/// 任何一步失败都返回 `Err`，由调用方退回 `runas`（UAC）。
+#[cfg(windows)]
+fn relaunch_via_task() -> Result<(), String> {
+    use crate::tunneldeck::login_item as login;
+    let exe = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
+    if !login::task_exists() {
+        return Err("开机自启任务不存在".into());
+    }
+    match login::task_action_registered() {
+        Some(action) if action.eq_ignore_ascii_case(&login::task_action(&exe)) => {}
+        other => return Err(format!("自启任务动作与当前程序不一致（{other:?}）")),
+    }
+    // READY 事件必须先常驻持有并复位，新实例的 signal_ready 才不会丢失。
+    prepare_takeover()?;
+    prepare_takeover_request()?;
+    if let Err(err) = login::run_task() {
+        // /Run 失败：立刻撤销接管请求，避免之后某次普通启动误把它当成接管。
+        cancel_takeover_request();
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// 置位「接管请求」事件（手动复位、常驻持有句柄，与 READY 事件同理）。
+#[cfg(windows)]
+fn prepare_takeover_request() -> Result<(), String> {
+    let held = TAKEOVER_REQUEST_EVENT.load(Ordering::Acquire);
+    let handle = if held != 0 {
+        held as windows_sys::Win32::Foundation::HANDLE
+    } else {
+        let (handle, _) = create_event(TAKEOVER_REQUEST_NAME, true)
+            .map_err(|code| format!("无法准备接管请求事件（{code}）"))?;
+        let old = TAKEOVER_REQUEST_EVENT.swap(handle as isize, Ordering::AcqRel);
+        if old != 0 {
+            unsafe { CloseHandle(old as *mut std::ffi::c_void) };
+        }
+        handle
+    };
+    if unsafe { ResetEvent(handle) } == 0 {
+        return Err("无法重置接管请求事件".into());
+    }
+    unsafe { SetEvent(handle) };
+    Ok(())
+}
+
+/// 撤销并释放「接管请求」事件（/Run 失败或握手超时后调用）。
+#[cfg(windows)]
+fn cancel_takeover_request() {
+    let raw = TAKEOVER_REQUEST_EVENT.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        unsafe { CloseHandle(raw as *mut std::ffi::c_void) };
+    }
+}
+
+/// 已提权的新实例消费「接管请求」：事件已置位则复位并返回 true（只消费一次）。
+///
+/// 只有 `main()` 里已确认 `is_elevated()` 的实例才会调用；普通权限的二次启动
+/// 不会调用，因此不会误认领接管。未提权的任务实例即使被拉起也什么都不做。
+#[cfg(windows)]
+pub fn consume_takeover_request() -> bool {
+    let name = wide(TAKEOVER_REQUEST_NAME);
+    let handle = unsafe { OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return false;
+    }
+    let requested = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+    if requested {
+        unsafe { ResetEvent(handle) };
+    }
+    unsafe { CloseHandle(handle) };
+    requested
+}
+
+/// 请求一次提权重启，并在新实例发出就绪信号后执行 `on_takeover`（旧实例交接退出）。
+///
+/// 顺序固定且**最多两次尝试**：
+/// 1. 先走免 UAC 的计划任务路径（`relaunch_via_task`）；任务不存在 / 动作不一致 /
+///    `schtasks /Run` 失败时立刻退回 `relaunch_elevated()`（`ShellExecuteW("runas")`，UAC）。
+/// 2. 后台线程等 `wait_for_takeover(timeout)`；任务路径握手超时再退回一次 `runas`。
+/// 拒绝 UAC / ShellExecuteW 失败直接返回 `Err`；第二次仍超时只记日志、保留当前实例，
+/// 绝不重试，因此不会循环弹 UAC。
+#[cfg(windows)]
+pub fn request_elevated_restart<F>(timeout: Duration, on_takeover: F) -> Result<(), String>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let started_via_task = match relaunch_via_task() {
+        Ok(()) => {
+            eprintln!("[forui] instance: 已通过计划任务请求管理员权限（免 UAC），等待新实例就绪");
+            true
+        }
+        Err(err) => {
+            eprintln!("[forui] instance: 计划任务免 UAC 提权不可用（{err}），退回 UAC 请求");
+            relaunch_elevated()?;
+            false
+        }
+    };
+    let mut on_takeover = Some(on_takeover);
+    let spawned = std::thread::Builder::new()
+        .name("forui-elevate-handover".into())
+        .spawn(move || {
+            if wait_for_takeover(timeout) {
+                eprintln!("[forui] instance: 提权实例已就绪，当前实例交接退出");
+                if let Some(on_takeover) = on_takeover.take() {
+                    on_takeover();
+                }
+                return;
+            }
+            cancel_takeover_request();
+            if !started_via_task {
+                eprintln!("[forui] instance: 未收到提权实例就绪信号，保留当前实例（不重复请求提权）");
+                return;
+            }
+            // 任务路径拉起的实例没有握手成功：退回一次 runas（唯一的第二次尝试）。
+            eprintln!("[forui] instance: 计划任务提权未握手成功，退回 UAC 请求一次");
+            if let Err(err) = relaunch_elevated() {
+                eprintln!("[forui] instance: UAC 请求失败，保留当前实例：{err}");
+                return;
+            }
+            if wait_for_takeover(timeout) {
+                eprintln!("[forui] instance: 提权实例已就绪，当前实例交接退出");
+                if let Some(on_takeover) = on_takeover.take() {
+                    on_takeover();
+                }
+            } else {
+                eprintln!("[forui] instance: 未收到提权实例就绪信号，保留当前实例（不重复请求提权）");
+            }
+        });
+    spawned
+        .map(|_| ())
+        .map_err(|err| format!("无法启动提权交接等待线程：{err}"))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(windows)]
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn takeover_request_is_set_then_consumed_once() {
+        // 无接管请求时（事件不存在）必须返回 false，普通启动不会误认领接管。
+        cancel_takeover_request();
+        assert!(!consume_takeover_request());
+        prepare_takeover_request().expect("prepare takeover request");
+        assert!(consume_takeover_request());
+        // 手动复位事件：消费后不再置位，重复启动不会反复接管。
+        assert!(!consume_takeover_request());
+        cancel_takeover_request();
+        assert!(!consume_takeover_request());
+    }
 
     #[cfg(windows)]
     #[test]
