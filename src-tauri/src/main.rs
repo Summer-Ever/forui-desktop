@@ -14,7 +14,7 @@ fn main() {
     let outcome = app_lib::instance::claim_primary(takeover);
     if outcome != app_lib::instance::ClaimOutcome::Primary {
         if takeover {
-            // 接管失败（20 秒内旧实例未退出 / 事件对象不可用）必须报错并以非零
+            // 接管失败（45 秒内旧实例未退出 / 事件对象不可用）必须报错并以非零
             // 退出码结束，避免调用方把「没重启成功」当成成功。
             let message = match outcome {
                 app_lib::instance::ClaimOutcome::PreviousStillRunning => {

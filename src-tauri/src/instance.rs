@@ -44,6 +44,13 @@ const INFINITE: u32 = u32::MAX;
 #[cfg(windows)]
 static ACTIVATION_EVENT: AtomicIsize = AtomicIsize::new(0);
 
+/// 旧实例常驻持有的「接管就绪」事件句柄（0 表示尚未创建）。
+///
+/// 就绪事件是手动复位事件：只有常驻持有者存在时，信号才不会随
+/// `signal_ready()` 那边的 Create→Set→Close 一起消失。
+#[cfg(windows)]
+static READY_EVENT: AtomicIsize = AtomicIsize::new(0);
+
 #[cfg(windows)]
 struct EventSecurity {
     descriptor: PSECURITY_DESCRIPTOR,
@@ -228,11 +235,16 @@ fn claim_named(name: &str, takeover_after: Option<Duration>) -> ClaimOutcome {
 }
 
 /// 抢占主实例事件。`wait_for_previous_exit` 仅用于已经过用户授权的显式提权重启。
+///
+/// 等待上限必须大于旧实例的握手等待上限（旧实例 `wait_for_takeover(30s)`，
+/// 见 legionauto/commands.rs 与 tunneldeck/login_item.rs），并留出旧实例
+/// 收到信号后退出、关闭 ACTIVATION 句柄的余量：30s + 15s = 45s。
+/// 旧实例超时后仍保留常驻 READY 句柄，用户可以再次点击重试。
 #[cfg(windows)]
 pub fn claim_primary(wait_for_previous_exit: bool) -> ClaimOutcome {
     claim_named(
         ACTIVATION_NAME,
-        wait_for_previous_exit.then(|| Duration::from_secs(20)),
+        wait_for_previous_exit.then(|| Duration::from_secs(45)),
     )
 }
 
@@ -274,25 +286,45 @@ pub fn install_watcher(app: tauri::AppHandle) {
     }
 }
 
-/// 旧实例在请求 UAC 前清除上一次的接管就绪信号。
+/// 旧实例在请求 UAC 前清除上一次的接管就绪信号，并**常驻持有**该事件句柄。
+///
+/// 关键点：就绪事件是手动复位事件，只要本进程一直持有句柄，内核对象就不会
+/// 随 `signal_ready()` 那边的 Create→Set→Close 一起销毁，SetEvent 之后信号
+/// 会一直保持到下一次 `ResetEvent`，`wait_for_takeover` 的 40ms 轮询不会错过。
+/// 句柄保留到接管完成（`wait_for_takeover` 返回 true 时释放）或进程退出；
+/// 超时保留旧实例时句柄仍在，用户可以再次点击重试。
 #[cfg(windows)]
 pub fn prepare_takeover() -> Result<(), String> {
-    let (handle, _) = create_event(READY_NAME, true)
-        .map_err(|code| format!("无法准备管理员重启事件（{code}）"))?;
-    let reset = unsafe { ResetEvent(handle) };
-    unsafe { CloseHandle(handle) };
-    if reset == 0 {
+    let held = READY_EVENT.load(Ordering::Acquire);
+    let handle = if held != 0 {
+        // 已有常驻句柄（例如上一次握手超时后重试）：复用并重新复位，不重复创建。
+        held as windows_sys::Win32::Foundation::HANDLE
+    } else {
+        let (handle, _) = create_event(READY_NAME, true)
+            .map_err(|code| format!("无法准备管理员重启事件（{code}）"))?;
+        let old = READY_EVENT.swap(handle as isize, Ordering::AcqRel);
+        if old != 0 {
+            unsafe { CloseHandle(old as *mut std::ffi::c_void) };
+        }
+        handle
+    };
+    if unsafe { ResetEvent(handle) } == 0 {
         return Err("无法重置管理员重启事件".into());
     }
     Ok(())
 }
 
 /// 已提权的新实例在进入接管等待前通知旧实例：UAC 流程已经成功并抵达 main。
+/// 事件对象由旧实例常驻持有，这里 Create→Set→Close 不会销毁它，信号保持有效。
 #[cfg(windows)]
 pub fn signal_ready() {
-    if let Ok((handle, _)) = create_event(READY_NAME, true) {
-        unsafe { SetEvent(handle) };
-        unsafe { CloseHandle(handle) };
+    match create_event(READY_NAME, true) {
+        Ok((handle, _)) => {
+            unsafe { SetEvent(handle) };
+            unsafe { CloseHandle(handle) };
+        }
+        // 与 claim_named 一致：创建失败不能静默吞掉，否则旧实例永远等不到信号。
+        Err(code) => eprintln!("[forui] instance: CreateEventW failed ({code})"),
     }
 }
 
@@ -307,6 +339,11 @@ pub fn wait_for_takeover(timeout: Duration) -> bool {
             let ready = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
             unsafe { CloseHandle(handle) };
             if ready {
+                // 接管完成：本进程即将退出，释放常驻句柄（超时路径不释放，保留重试能力）。
+                let held = READY_EVENT.swap(0, Ordering::AcqRel);
+                if held != 0 {
+                    unsafe { CloseHandle(held as *mut std::ffi::c_void) };
+                }
                 return true;
             }
         }

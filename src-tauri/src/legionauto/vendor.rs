@@ -23,29 +23,34 @@ try {
 "#;
 
 pub fn available() -> bool {
-    static PROBE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+    static PROBE: Mutex<Option<Instant>> = Mutex::new(None);
     const RETRY_AFTER: Duration = Duration::from_secs(30);
 
     if !win::is_elevated() {
         return false;
     }
+    // 只缓存「探测通过」。探测失败不写缓存：一次瞬时失败若被缓存 30 秒，
+    // 会把之后 30 秒内所有切换一起拒掉，用户看不到真实原因。
     if let Ok(probe) = PROBE.lock() {
-        if let Some((value, checked_at)) = *probe {
+        if let Some(checked_at) = *probe {
             if checked_at.elapsed() < RETRY_AFTER {
-                return value;
+                return true;
             }
         }
     }
     let value = run(None).is_ok();
-    if let Ok(mut probe) = PROBE.lock() {
-        *probe = Some((value, Instant::now()));
+    if value {
+        if let Ok(mut probe) = PROBE.lock() {
+            *probe = Some(Instant::now());
+        }
     }
     value
 }
 
-/// 模式切换的最小触发间隔：间隔内的重复命中直接拒绝，不再 spawn powershell 跑 WMI。
-pub const MIN_SWITCH_INTERVAL: Duration = Duration::from_secs(10);
-static LAST_SWITCH: Mutex<Option<Instant>> = Mutex::new(None);
+/// 同一目标模式的最小重复间隔：只拦「短时间内重复切到同一个模式」的连点。
+/// 不同目标模式永远放行，规则触发（锁屏/解锁/启动）与用户手动切换互不压制。
+pub const MIN_SWITCH_INTERVAL: Duration = Duration::from_secs(2);
+static LAST_SWITCH: Mutex<Option<(PowerMode, Instant)>> = Mutex::new(None);
 
 pub fn set_mode(mode: PowerMode) -> Result<String, String> {
     static WRITE: Mutex<()> = Mutex::new(());
@@ -53,23 +58,24 @@ pub fn set_mode(mode: PowerMode) -> Result<String, String> {
         return Err("权限不足，切换联想性能模式需要以管理员身份运行 Tenon".into());
     }
     let _guard = WRITE.lock().map_err(|_| "模式切换线程异常")?;
-    // 能力探测复用 available() 的 30 秒缓存：缓存有效期内不会重复起 powershell 探测。
-    if !available() {
-        return Err("联想 WMI 能力探测未通过，未切换模式".into());
-    }
     if let Ok(last) = LAST_SWITCH.lock() {
-        if let Some(at) = *last {
-            if at.elapsed() < MIN_SWITCH_INTERVAL {
+        if let Some((last_mode, at)) = *last {
+            if last_mode == mode && at.elapsed() < MIN_SWITCH_INTERVAL {
                 return Err(format!(
-                    "距上次模式切换不足 {} 秒，已忽略本次切换",
-                    MIN_SWITCH_INTERVAL.as_secs()
+                    "{} 秒内已切换到{}，已忽略本次重复切换",
+                    MIN_SWITCH_INTERVAL.as_secs(),
+                    power::mode_label(mode)
                 ));
             }
         }
     }
+    if !available() {
+        // 探测未通过不再直接拒绝：照常尝试一次真实切换，让 WMI 的真实错误透传给用户。
+        eprintln!("[forui] legionauto: 联想 WMI 能力探测未通过，仍尝试一次真实切换以透传实际错误");
+    }
     run(Some(mode))?;
     if let Ok(mut last) = LAST_SWITCH.lock() {
-        *last = Some(Instant::now());
+        *last = Some((mode, Instant::now()));
     }
     Ok(format!("已读回{}", power::mode_label(mode)))
 }
@@ -89,7 +95,7 @@ fn run(target: Option<PowerMode>) -> Result<PowerMode, String> {
     let mut child = Command::new(exe)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(0x0800_0000)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|err| format!("无法启动联想 WMI 调用：{err}"))?;
     let start = Instant::now();
     loop {
@@ -105,7 +111,18 @@ fn run(target: Option<PowerMode>) -> Result<PowerMode, String> {
     }
     let out = child.wait_with_output().map_err(|err| err.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() { return Err(format!("联想 WMI 调用失败：{}", text.trim())); }
+    if !out.status.success() {
+        // stdout 是脚本 catch 里写出的异常消息；stderr 是 powershell 自身的报错，两边都透传。
+        let stdout = text.trim();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = match (stdout.is_empty(), stderr.is_empty()) {
+            (false, false) => format!("{stdout}；{stderr}"),
+            (false, true) => stdout.to_string(),
+            (true, false) => stderr,
+            (true, true) => "无输出".to_string(),
+        };
+        return Err(format!("联想 WMI 调用失败：{detail}"));
+    }
     verify(&text, target)
 }
 
