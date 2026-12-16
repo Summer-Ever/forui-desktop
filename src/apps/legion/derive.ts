@@ -65,6 +65,7 @@ export interface ActionTypeOption {
 
 export const ACTION_TYPE_OPTIONS: readonly ActionTypeOption[] = [
   { value: "power-mode", label: "切换性能模式", hint: "调用联想 WMI 的 SetSmartFanMode" },
+  { value: "lock-quiet", label: "锁屏节能与鼠标屏蔽", hint: "使用本机 Tenon Quiet，解锁自动恢复" },
   { value: "kbd-light", label: "键盘灯开关", hint: "通过本机 KbdLightService 控制外接键盘" },
 ];
 
@@ -131,6 +132,7 @@ export function describeAction(action: LegionAction): string {
       const line = [action.command, action.args].filter(Boolean).join(" ");
       return `运行 ${line || "（空命令）"}${action.wait ? "" : "（不等待）"}`;
     }
+    case "lock-quiet": return "屏蔽鼠标 · 接电时关闭睿频并限制 CPU 至 40% · 解锁自动恢复";
     case "kbd-light":
       return action.on ? "打开键盘灯" : "关闭键盘灯";
     default:

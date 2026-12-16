@@ -43,6 +43,7 @@ pub enum LegionAction {
         wait: bool,
     },
     KbdLight { on: bool },
+    LockQuiet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

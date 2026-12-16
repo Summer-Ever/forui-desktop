@@ -174,11 +174,44 @@ pub(crate) fn resume_background_pollers() {
   }
 }
 
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+
+fn render_allowed(locked: bool, visible: bool, minimized: bool) -> bool {
+    !locked && visible && !minimized
+}
+
+// Only change the child controller. Never show a hidden parent on unlock.
+pub(crate) fn sync_rendering(win: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let enabled = render_allowed(
+            SESSION_LOCKED.load(Ordering::Acquire),
+            win.is_visible().unwrap_or(true),
+            win.is_minimized().unwrap_or(false),
+        );
+        if let Err(err) = win.with_webview(move |view| unsafe {
+            if let Err(err) = view.controller().SetIsVisible(enabled) {
+                eprintln!("[render] SetIsVisible: {err}");
+            }
+        }) {
+            eprintln!("[render] {err}");
+        }
+    }
+}
+
+#[test]
+fn render_only_in_visible_unlocked_window() {
+    for bits in 0..8 {
+        assert_eq!(render_allowed(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0), bits == 2);
+    }
+}
+
 /// 显示并聚焦主窗口；托盘左键与菜单「打开主界面」共用。
 fn show_main_window(app: &tauri::AppHandle) {
   if let Some(win) = app.get_webview_window("main") {
     let _ = win.unminimize();
     let _ = win.show();
+    sync_rendering(&win);
     let _ = win.set_focus();
   }
   // 窗口重新显示：恢复被隐藏到托盘时暂停的后台轮询（退出流程中不再恢复）。
@@ -796,6 +829,11 @@ pub fn run() {
     // 尺寸/位置变化交给防抖线程，关闭前同步写一次，保证 hide 前状态已落盘。
     .on_window_event(|window, event| match event {
       tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+        if matches!(event, tauri::WindowEvent::Resized(_)) && window.label() == "main" {
+          if let Some(win) = window.app_handle().get_webview_window("main") {
+            sync_rendering(&win);
+          }
+        }
         if window.label() == "main" {
           // 只投递信号；几何在 500ms 后的写盘线程里采样（那时 is_maximized 已经稳定，
           // 不会像在事件回调里那样把最大化尺寸误记为“上次小窗尺寸”）。
@@ -828,6 +866,9 @@ pub fn run() {
           write_window_state(&window.app_handle(), &win);
         }
         let _ = window.hide();
+        if let Some(win) = window.app_handle().get_webview_window("main") {
+          sync_rendering(&win);
+        }
         // 隐藏到托盘（默认行为不变）：只暂停后台轮询，线程保留，进程常驻。
         set_background_paused(true);
       }
@@ -856,11 +897,15 @@ pub fn run() {
         spawn_window_state_saver(app.handle().clone());
         if !hidden {
           let _ = win.show();
+          sync_rendering(&win);
           let _ = win.set_focus();
         } else {
           // 恢复最大化时 Windows 的 ShowWindow(SW_MAXIMIZE) 可能把隐藏窗口显示出来，
           // 无头模式再藏一次，保证屏幕上不弹窗（最大化状态本身不受影响）。
           let _ = win.hide();
+          if std::env::var("FORUI_HIDDEN").as_deref() != Ok("1") {
+            sync_rendering(&win);
+          }
           // 静默/托盘启动时窗口不可见：后台轮询先暂停，等窗口显示时恢复。
           set_background_paused(true);
           eprintln!("[forui] hidden start (--tray/--silent/FORUI_HIDDEN) -> window stays hidden");

@@ -19,7 +19,7 @@ export type TriggerId =
   | "manual";
 
 /** 规则动作类型：power-mode / run 为源仓库原样，kbd-light 为源仓库「外部命令开关键盘灯」的显式化。 */
-export type ActionType = "power-mode" | "run" | "kbd-light";
+export type ActionType = "power-mode" | "run" | "kbd-light" | "lock-quiet";
 
 export interface PowerModeAction {
   type: "power-mode";
@@ -39,7 +39,7 @@ export interface KbdLightAction {
   on: boolean;
 }
 
-export type LegionAction = PowerModeAction | RunAction | KbdLightAction;
+export type LegionAction = PowerModeAction | RunAction | KbdLightAction | { type: "lock-quiet" };
 
 export interface LegionRule {
   id: string;

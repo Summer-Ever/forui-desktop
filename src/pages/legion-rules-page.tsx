@@ -149,7 +149,7 @@ export function LegionRulesPage() {
     <div className="page-pad h-full overflow-y-auto">
       <SectionHeader
         title="LegionAuto 规则"
-        subtitle="每个触发条件映射到一组动作：锁屏、解锁、登录、插拔电源时自动切换性能模式或控制外接键盘灯。"
+        subtitle="每个触发条件映射到一组动作：锁屏、解锁、登录、插拔电源时自动管理节能、鼠标、性能模式和键盘灯。"
         trailing={
           <>
             <Badge variant="outline" className="num">
@@ -539,7 +539,7 @@ function RuleCard({
             <Check className="size-3.5" />
             {active ? "编辑中" : "编辑"}
           </Button>
-          <Button variant="ghost" size="sm" className="gap-1.5" disabled={busy} onClick={onRun}>
+          <Button variant="ghost" size="sm" className="gap-1.5" disabled={busy || rule.actions.some(a => a.type === "lock-quiet")} onClick={onRun}>
             <Play className="size-3.5" />
             手动执行
           </Button>
@@ -585,6 +585,7 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
           value={action.type}
           onValueChange={(value) => {
             if (value === "power-mode") onChange({ type: "power-mode", mode: "balanced" });
+            else if (value === "lock-quiet") onChange({ type: "lock-quiet" });
             else if (value === "kbd-light") onChange({ type: "kbd-light", on: true });
           }}
         >
@@ -639,6 +640,12 @@ function ActionEditor({ action, onChange, onRemove }: ActionEditorProps) {
         </p>
       ) : null}
 
+      {action.type === "lock-quiet" ? (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          锁屏时屏蔽已配置的鼠标（含远程鼠标），请用键盘解锁。从平衡方案切到 Tenon Quiet，接电时关闭睿频、处理器上限 40%。解锁自动恢复。
+          需要本机 TenonQuiet-Session 任务，退出榫卯后仍生效。开关从下次锁屏起生效。
+        </p>
+      ) : null}
       {action.type === "kbd-light" ? (
         <label className="flex items-center gap-2">
           <Checkbox
@@ -664,6 +671,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function validateDraft(rule: LegionRule): string | null {
+  if (rule.actions.some(a => a.type === "lock-quiet") && (rule.trigger !== "session-lock" || rule.runOnStartup)) {
+    return "节能与鼠标屏蔽只能在锁屏时触发，请取消开机执行。";
+  }
   if (rule.name.trim() === "") return "规则名称不能为空。";
   if (rule.actions.length === 0) return "至少添加一个动作。";
   if (rule.actions.some((action) => action.type === "run")) {

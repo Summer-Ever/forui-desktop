@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +13,32 @@ use super::types::{
     CloudflaredStatus, ManagedRecord, TunnelDeckSettings, TunnelDraft, TunnelInfo,
     TunnelRunState, TunnelRoute,
 };
+
+#[cfg(windows)]
+use super::limited::LimitedChild;
+
+/// 当前 Tenon 直接持有的 cloudflared 子进程。
+#[cfg(windows)]
+pub enum ManagedChild {
+    Normal(std::process::Child),
+    Limited(LimitedChild),
+}
+
+#[cfg(windows)]
+impl ManagedChild {
+    pub fn try_wait_code(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        match self {
+            Self::Normal(child) => match child.try_wait()? {
+                Some(status) => Ok(Some(status.code())),
+                None => Ok(None),
+            },
+            Self::Limited(child) => child.try_wait_code(),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub type ManagedChild = std::process::Child;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DECK_DIRNAME: &str = "TunnelDeck";
@@ -89,7 +114,7 @@ impl DeckPaths {
 /// `checked_at` 的节奏用 `tasklist` 探测存活，见 `commands::reconcile`。
 pub struct ManagedProcess {
     pub pid: u32,
-    pub child: Option<Child>,
+    pub child: Option<ManagedChild>,
     /// 接管进程上次存活检查的时刻；持有 `Child` 时无意义。
     pub checked_at: Instant,
 }

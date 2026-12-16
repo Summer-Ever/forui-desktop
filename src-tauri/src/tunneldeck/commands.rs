@@ -130,8 +130,8 @@ pub(crate) fn reconcile(state: &mut DeckState) {
         let mut exit: Option<Option<i32>> = None;
         if let Some(proc) = state.processes.get_mut(&id) {
             match proc.child.as_mut() {
-                Some(child) => match child.try_wait() {
-                    Ok(Some(status)) => exit = Some(status.code()),
+                Some(child) => match child.try_wait_code() {
+                    Ok(Some(code)) => exit = Some(code),
                     Ok(None) => {}
                     Err(_) => exit = Some(None),
                 },
@@ -724,14 +724,6 @@ pub(crate) fn start_impl(
     id: &str,
 ) -> Result<TunnelInfo, String> {
     ensure_loaded(state)?;
-    // LegionAuto 的显式 UAC 只用于切换硬件性能模式。整个进程提权后绝不能
-    // 顺便把用户可写的 cloudflared/配置作为高权限进程或高权限网络通道启动。
-    // 这个检查位于所有手动、自启和重连路径共用的入口。
-    if crate::legionauto::win::is_elevated() {
-        return Err(
-            "Tenon 当前以管理员身份运行，TunnelDeck 已暂停启动与重连，避免以高权限执行用户目录中的 cloudflared。请退出后普通启动 Tenon 管理隧道；LegionAuto 仍可正常使用。".into(),
-        );
-    }
     reconcile(state);
     // 手动/自启/重连拉起都表示「用户不再要求这条隧道停止」。
     state.user_stopped.remove(id);

@@ -5,13 +5,12 @@
 //! [`super::managed`] 扫描命令行并分级（受管 / 遗留 / 第三方）。
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use tauri::Manager;
 
 use super::managed;
-use super::store::{expand_env, DeckState, CREATE_NO_WINDOW};
+use super::store::{expand_env, DeckState};
 use super::types::{CloudflaredSource, CloudflaredStatus, LoginState};
 
 /// 探测结果缓存 2s：快照轮询时不要每次都起子进程。
@@ -235,26 +234,10 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn probe_version(exe: &Path) -> Option<String> {
-    // 管理员实例不允许执行可能来自用户可写目录的 cloudflared（连 --version 也不行）。
-    // 版本读取延后到普通权限实例；隧道启动由 start_impl 同样拦截。
-    if crate::legionauto::win::is_elevated() {
-        return None;
-    }
     // 直接传参数，绝不经过 cmd /C：自定义路径里的引号或 shell 元字符
     // 不能变成第二条命令（尤其是 LegionAuto 已显式提权时）。
-    let mut command = Command::new(exe);
-    command.arg("--version");
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = command.output().ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let (stdout, _, _) = super::process::capture_cloudflared(exe, &["--version"]).ok()?;
+    let text = String::from_utf8_lossy(&stdout);
     let line = text
         .lines()
         .map(str::trim)

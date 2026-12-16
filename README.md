@@ -14,14 +14,14 @@ Windows 桌面端三合一应用：**Tauri 2 + React 19 + TypeScript + Tailwind 
 - **窗口记忆**：尺寸、位置、最大化状态写入 `window-state.json`，下次启动原样恢复
 - **开机自启**：应用设置中可开启登录自启，**静默启动到托盘** 可单独开关；自启写入当前用户 HKCU `Run`，普通启动不请求管理员权限。TunnelDeck 的 `launch_at_login` 也会写入自己的自启值，二者的命令行不同，见下方「权限、自启与单实例」
 - **托盘**：显示主窗口 / 退出；`--silent` 或静默开关为真时不弹窗
-- **TunnelDeck**：导入和管理 cloudflared 配置、启停隧道、端口探测、进程清理、运行日志与重连；管理员模式下会暂停启动与重连
+- **TunnelDeck**：导入和管理 cloudflared 配置、启停隧道、端口探测、进程清理、运行日志与重连；管理员模式下 cloudflared 以中等完整性运行
 - **LegionAuto**：锁屏、解锁、登录和电源事件触发联想性能模式；通过本机 KbdLightService 控制外接键盘灯（该服务不随 Tenon 安装，见 [docs/INSTALL.md](docs/INSTALL.md)）
 - **默认规则**：仅在 `defaults.json` 与 `rules.json` 都不存在时（首次运行）按固定 ID 一次性导入四条公开规则；已有同 ID 规则不覆盖，用户自己的规则不动。之后只补齐或修复导入标记，不再补导，用户删除的默认规则不会复活。`defaults.json` 损坏时隔离原文件并修复标记，不重放规则
 - **安装包**：NSIS，按当前用户安装（安装器本身不请求管理员）；全新安装优先尝试 D–Z 中第一个能创建安装目录的盘，能查询空闲空间时要求 ≥512MB，查询失败则直接采用该盘；都不行回退 `%LOCALAPPDATA%\Tenon`。卸载时结束 `tenon.exe`，并清理 HKCU `Run` 的 `Tenon` 与 `ForuiDesktop` 两个自启值；还会尽力删除旧计划任务 `LegionAuto_Tray`、`Tenon_Autostart`、`Tenon_TunnelDeck_Autostart`（仅尽力，成功与否取决于权限与任务是否存在，不阻塞卸载）
 
 ## 权限、自启与单实例
 
-- **管理员权限**：Tenon 默认以中等完整性启动，普通启动、登录自启和后台采样都不会触发 UAC，也不包含 `requireAdministrator` 清单。LegionAuto 切换联想性能模式需要管理员权限；只有用户在 LegionAuto 设置点击「以管理员身份重启」才会弹出 UAC，取消或请求失败时旧窗口继续运行，同意后旧进程退出、新进程以管理员身份接管。管理员模式下 TunnelDeck 暂停启动与重连。详见 [docs/INSTALL.md](docs/INSTALL.md)。
+- **管理员权限**：Tenon 启动时优先通过已登记的高权限自启任务提权，任务不可用时退回一次 UAC；拒绝或失败时继续以普通权限运行。管理员模式下 TunnelDeck 可正常手动启动、自启和重连，cloudflared 使用当前桌面会话的中等完整性令牌，不会继承 Tenon 的管理员权限。详见 [docs/INSTALL.md](docs/INSTALL.md)。
 - **自启与静默**：应用设置的「开机自启」写入 HKCU `Run` 值 `Tenon`：`"<当前 exe>" --autostart`；TunnelDeck 的 `launch_at_login` 写入同一键下的 `ForuiDesktop`：`"<当前 exe>" --tray`。`--autostart` 既触发一次登录事件，也让启动直接隐藏到托盘；`--tray` 同样隐藏，`--silent` 或静默设置也会隐藏。本版不注册、不迁移计划任务；卸载脚本会删除 `Tenon` 与 `ForuiDesktop` 两个自启值，并尽力清理旧计划任务 `LegionAuto_Tray`、`Tenon_Autostart`、`Tenon_TunnelDeck_Autostart`（成功与否取决于权限与任务是否存在，不阻塞卸载）。详见 [docs/INSTALL.md](docs/INSTALL.md)。
 - **单实例**：Windows 上同一登录会话内用命名事件 `Local\Tenon.SingleInstance.Activate.v1` 保持单实例；再次普通启动只向已有实例发激活信号，已有实例恢复并聚焦窗口（该实例以 `FORUI_HIDDEN=1` 运行时只恢复/聚焦、不显示），不会新开 WebView 或接收任意 IPC。跨登录会话不保证互唤醒，旧版 Forui Desktop 不算同一实例。仅显式管理员重启使用 `--elevated-restart` 接管，最多等待 20 秒。详见 [docs/INSTALL.md](docs/INSTALL.md)。
 - **外接键盘灯**：KbdLightService 是外部本机服务，Tenon 不安装、不更新它；仓库只带补丁参考与测试，不是安装器；未安装时键盘灯规则不可用，性能模式规则不受影响。

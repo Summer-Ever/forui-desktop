@@ -21,8 +21,8 @@
 | 管理员权限 | 源码已核对 | `main.rs` 默认不请求 UAC；`legionauto/commands.rs::legion_relaunch_elevated` 只在用户点击按钮后调用 `instance::relaunch_elevated()`；`legionauto/win.rs::is_elevated` 控制状态提示。 |
 | 自启与静默 | 源码已核对 | `lib.rs` 的 `autostart_enabled` / `set_autostart_reg` 仍写 HKCU `Run` 值 `Tenon`：`"<exe>" --autostart`；`--autostart` 参与 `tray_only` 隐藏判断并触发一次 `TriggerId::Logon`。`tunneldeck/login_item.rs` 独立写 `ForuiDesktop`：`"<exe>" --tray`。两者均为中等权限。 |
 | 单实例与显式提权重启 | 源码已核对 | `instance.rs` 使用 `Local\Tenon.SingleInstance.Activate.v1` 自动复位命名事件；普通二次启动发信号并退出，已有实例恢复/聚焦，`FORUI_HIDDEN=1` 时不 `show()`；`--elevated-restart` 最多等 20 秒接管；旧进程在 UAC 同意后约 800ms 退出。 |
-| 管理员模式下的 TunnelDeck | 源码已核对（主管继续加固） | `tunneldeck/commands.rs::start_impl` 在提权时拒绝启动；`runtime.rs` 的 `launch_tunnels` / `note_exit` 不自动启动或重连；`detect.rs::probe_version` 在提权时不执行 cloudflared。普通权限不受影响。 |
-| 文档 | 已校准到当前源码 | `README.md`、`docs/INSTALL.md`、`CHANGELOG.md`、本文件均已删除「待校准」「计划任务登录自启」「启动自动提权」「互斥体」等旧描述，统一为中等权限启动、HKCU `Run` 双值、命名事件单实例、显式 UAC 重启与管理员模式 TunnelDeck 限制。 |
+| 管理员模式下的 TunnelDeck | 已实现并实机验证 | `tunneldeck::limited` 取当前桌面会话的中等完整性主令牌，挂起创建 cloudflared，读回实际子进程令牌为 Medium 后再恢复运行。手动启动、自启、重连和版本探测共用降权入口；实机读回 cloudflared 完整性 RID 为 `0x2000`。 |
+| 文档 | 已校准到当前源码 | `README.md`、`docs/INSTALL.md`、`CHANGELOG.md` 与本文件已说明 Tenon 管理员运行、TunnelDeck 可用及 cloudflared 中等完整性降权。 |
 
 ## 三、默认规则与损坏恢复的准确语义
 
@@ -54,4 +54,4 @@ cargo test --lib
 - 如果后续执行 `npm run tauri build`，预期产物路径为 `E:\WORK\forui_tauri\src-tauri\target\release\bundle\nsis\Tenon_1.2.0_x64-setup.exe`；本轮没有生成或验证该产物，不能把本机旧版 `D:\Tenon` 或旧 `Tenon_1.0.0_x64-setup.exe` 当成本轮成果。
 - 版本号已统一为 `1.2.0`（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`Cargo.lock`、`src-tauri/tauri.conf.json`）。
 - 正式发布前须由用户明确授权 commit、打 tag、push 和分发；本轮未做任何一项。
-- 未验证风险：管理员 UAC 取消分支的实际提示文本取决于 `ShellExecuteW`/`GetLastError` 的平台返回值；本轮仅按源码确认取消或失败时不会退出旧窗口。TunnelDeck 管理员模式加固仍由主管收尾，若最终代码再变，文档需同步复核。
+- 未验证风险：管理员 UAC 取消分支的实际提示文本取决于 `ShellExecuteW`/`GetLastError` 的平台返回值；本轮仅按源码确认取消或失败时不会退出旧窗口。

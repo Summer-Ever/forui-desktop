@@ -124,6 +124,19 @@ pub fn load() -> Result<(), String> {
     Ok(())
 }
 
+// Only machines with the provisioned session task opt in. Never revive a deleted rule.
+fn import_quiet_once(rules: &mut Vec<LegionRule>, path: &Path, marker: &Path) -> Result<(), String> {
+    if marker.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let templates: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).map_err(|e| e.to_string())?;
+    let quiet = templates.into_iter().find(|r| r.actions.contains(&LegionAction::LockQuiet))
+        .ok_or("缺少锁屏节能模板")?;
+    if !rules.iter().any(|r| r.id == quiet.id || r.actions.contains(&LegionAction::LockQuiet)) {
+        rules.push(quiet);
+        write_json(path, rules)?;
+    }
+    write_json(marker, &true)
+}
+
 fn load_inner() -> Result<Inner, String> {
     ensure_dir()?;
     let mut inner = Inner::default();
@@ -134,6 +147,9 @@ fn load_inner() -> Result<Inner, String> {
         inner.rules = rules;
     }
     apply_default_rules_at(&mut inner.rules, &rules_path(), &defaults_path())?;
+    if Path::new(r"C:\Program Files\TenonQuiet\rule-v1.ready").is_file() {
+        import_quiet_once(&mut inner.rules, &rules_path(), &data_dir().join("quiet-import-v1.json"))?;
+    }
     if let Some(state) = read_json::<StateFile>(&state_path())? {
         inner.paused = state.paused;
     }
@@ -207,7 +223,7 @@ fn apply_default_rules_with_version(
     let existing: HashSet<String> = rules.iter().map(|rule| rule.id.clone()).collect();
     let missing: Vec<LegionRule> = defaults
         .into_iter()
-        .filter(|rule| !existing.contains(&rule.id))
+        .filter(|rule| !rule.actions.contains(&LegionAction::LockQuiet) && !existing.contains(&rule.id))
         .collect();
     if !missing.is_empty() {
         rules.extend(missing);
@@ -701,11 +717,29 @@ mod tests {
     }
 
     #[test]
+    fn quiet_migration_preserves_user_choices_and_deletion() {
+        let dir = std::env::temp_dir().join(format!("quiet-test-{}", win::now_millis()));
+        let (path, marker) = (dir.join("rules.json"), dir.join("import.json"));
+        let mut rules: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
+        rules.truncate(1);
+        rules[0].enabled = false;
+        import_quiet_once(&mut rules, &path, &marker).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(!rules[0].enabled);
+        assert_eq!(rules[1].trigger, TriggerId::SessionLock);
+        assert_eq!(rules[1].actions, vec![LegionAction::LockQuiet]);
+        rules.pop();
+        import_quiet_once(&mut rules, &path, &marker).unwrap();
+        assert_eq!(rules.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn bundled_default_rules_are_stable_and_public() {
         let rules: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
         let ids: HashSet<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
-        assert_eq!(rules.len(), 4);
-        assert_eq!(ids.len(), 4);
+        assert_eq!(rules.len(), 5);
+        assert_eq!(ids.len(), 5);
         assert!(rules.iter().all(|rule| rule.enabled));
         assert!(rules.iter().all(|rule| rule.last_hit_at.is_none()));
         let triggers: Vec<TriggerId> = rules.iter().map(|rule| rule.trigger).collect();
@@ -806,6 +840,7 @@ mod tests {
         let marker_path = dir.join("defaults.json");
         let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
         let mut rules = defaults.clone();
+        rules.retain(|r| !r.actions.contains(&LegionAction::LockQuiet));
         rules.remove(1);
         write_json(&rules_path, &rules).unwrap();
         fs::write(&marker_path, r#"{"version":1}"#).unwrap();
@@ -854,6 +889,7 @@ mod tests {
         let marker_path = dir.join("defaults.json");
         let defaults: Vec<LegionRule> = serde_json::from_str(DEFAULT_RULES_JSON).unwrap();
         let mut rules = defaults.clone();
+        rules.retain(|r| !r.actions.contains(&LegionAction::LockQuiet));
         rules.remove(1);
         write_json(&rules_path, &rules).unwrap();
         let before = fs::read_to_string(&rules_path).unwrap();

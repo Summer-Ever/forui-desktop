@@ -81,12 +81,17 @@ pub fn shutdown() {
 }
 
 /// 一次性排空并处理：先合并批次，再只做一次 store::load()。
-fn drain_batch(first: TriggerId, rx: &mpsc::Receiver<TriggerId>) {
+fn drain_batch(win: &tauri::WebviewWindow, first: TriggerId, rx: &mpsc::Receiver<TriggerId>) {
     let mut batch = vec![first];
     while let Ok(event) = rx.try_recv() {
         batch.push(event);
         if batch.len() >= QUEUE_CAPACITY { break; }
     }
+    // Rendering is independent of rule settings and disk access.
+    let locked = matches!(batch.last(), Some(TriggerId::SessionLock));
+    crate::SESSION_LOCKED.store(locked, Ordering::Release);
+    let main = win.clone();
+    let _ = win.run_on_main_thread(move || crate::sync_rendering(&main));
     if let Err(error) = store::load() {
         eprintln!("[session] {error}");
         return;
@@ -122,11 +127,12 @@ pub fn install(win: &tauri::WebviewWindow) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel::<TriggerId>(QUEUE_CAPACITY);
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let _ = DONE.set(Mutex::new(done_rx));
+    let main = win.clone();
     let spawned = std::thread::Builder::new().name("tenon-session".into()).spawn(move || {
         loop {
             if STOP.load(Ordering::Acquire) { break; }
             match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(event) => drain_batch(event, &rx),
+                Ok(event) => drain_batch(&main, event, &rx),
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             }

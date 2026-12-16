@@ -62,5 +62,16 @@
       }
     ],
     "lastHitAt": null
+  },
+  {
+    "id": "96848278-6443-44f1-a97f-88ba54d27161",
+    "name": "锁屏节能与鼠标屏蔽",
+    "enabled": true,
+    "trigger": "session-lock",
+    "exclusive": false,
+    "runOnStartup": false,
+    "note": "用键盘解锁，自动恢复鼠标和电源方案。由本机 TenonQuiet-Session 任务执行，不限制单个程序。",
+    "actions": [{ "type": "lock-quiet" }],
+    "lastHitAt": null
   }
 ]

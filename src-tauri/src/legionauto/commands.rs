@@ -107,6 +107,10 @@ pub fn legion_relaunch_elevated(app: tauri::AppHandle) -> Result<LegionResult, S
 
 #[tauri::command]
 pub fn legion_rule_save(rule: LegionRule) -> Result<LegionResult, String> {
+    if rule.actions.contains(&LegionAction::LockQuiet)
+        && (rule.trigger != TriggerId::SessionLock || rule.run_on_startup) {
+        return Ok(LegionResult::fail("节能与鼠标屏蔽只能在锁屏时触发，请取消开机执行"));
+    }
     if rule.id.trim().is_empty() {
         return Ok(LegionResult::fail("规则 ID 不能为空"));
     }

@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use super::limited;
 use super::logs::{append_line, StreamKind};
 use super::store::CREATE_NO_WINDOW;
 
@@ -53,7 +55,7 @@ pub fn run_capture(mut command: Command, timeout: Duration) -> Option<String> {
 
 pub struct Spawned {
     pub pid: u32,
-    pub child: std::process::Child,
+    pub child: super::store::ManagedChild,
 }
 
 /// `cloudflared tunnel --config <config> run`，输出逐行追加到 log。
@@ -62,6 +64,22 @@ pub fn spawn_cloudflared(
     config: &Path,
     log: &Path,
 ) -> Result<Spawned, String> {
+    #[cfg(windows)]
+    if crate::legionauto::win::is_elevated() {
+        let config = config.to_string_lossy();
+        let spawned = limited::spawn(
+            exe,
+            &["tunnel", "--config", config.as_ref(), "run"],
+            CREATE_NO_WINDOW | 0x0000_0200,
+        )?;
+        let pid = spawned.child.id();
+        spawn_reader(spawned.stdout, log.to_path_buf(), StreamKind::Stdout);
+        spawn_reader(spawned.stderr, log.to_path_buf(), StreamKind::Stderr);
+        return Ok(Spawned {
+            pid,
+            child: super::store::ManagedChild::Limited(spawned.child),
+        });
+    }
     let mut command = Command::new(exe);
     command.args([
         "tunnel".to_string(),
@@ -92,7 +110,39 @@ pub fn spawn_cloudflared(
     }
 
     // 子进程句柄由调用方放进状态表，用于 try_wait 判断存活。
-    Ok(Spawned { pid, child })
+    #[cfg(windows)]
+    let managed_child = super::store::ManagedChild::Normal(child);
+    #[cfg(not(windows))]
+    let managed_child = child;
+    Ok(Spawned {
+        pid,
+        child: managed_child,
+    })
+}
+
+/// 以当前用户的权限运行 cloudflared 并收集输出。
+pub fn capture_cloudflared(exe: &Path, args: &[&str]) -> Result<(Vec<u8>, Vec<u8>, i32), String> {
+    #[cfg(windows)]
+    if crate::legionauto::win::is_elevated() {
+        return limited::capture(exe, args, CREATE_NO_WINDOW);
+    }
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().map_err(|err| err.to_string())?;
+    Ok((
+        output.stdout,
+        output.stderr,
+        output.status.code().unwrap_or(-1),
+    ))
 }
 
 fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, log: std::path::PathBuf, stream: StreamKind) {

@@ -45,7 +45,7 @@ pub fn fire(trigger: TriggerId) {
         return;
     }
     for rule in matching {
-        let (ok, details) = execute(&rule.actions);
+        let (ok, details) = execute_for(&rule.actions, trigger == TriggerId::SessionLock && !rule.run_on_startup);
         if ok && !rule.actions.is_empty() {
             record_hit(&rule.id);
         }
@@ -103,10 +103,36 @@ pub fn record_hit(id: &str) {
 
 /// 执行动作列表，返回 (是否全部成功, 每步说明)。
 pub fn execute(actions: &[LegionAction]) -> (bool, Vec<String>) {
+    execute_for(actions, false)
+}
+
+// The session task owns both hardware changes and unconditional unlock recovery.
+// Wait briefly for a fresh confirmation, never start another copy.
+fn quiet_confirmation() -> Result<String, String> {
+    let file = std::path::Path::new(r"C:\Program Files\TenonQuiet\locked.ok");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        if file.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(8)) {
+            return Ok("本机任务已确认锁屏节能和鼠标屏蔽".into());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err("未收到锁屏确认，请检查 TenonQuiet-Session 任务和电源方案".into())
+}
+
+fn execute_for(actions: &[LegionAction], session_lock: bool) -> (bool, Vec<String>) {
+    if !session_lock && actions.contains(&LegionAction::LockQuiet) {
+        return (false, vec!["锁屏节能规则仅允许锁屏时自动执行".into()]);
+    }
     let mut ok = true;
     let mut details: Vec<String> = Vec::new();
     for action in actions {
         match action {
+            LegionAction::LockQuiet => match quiet_confirmation() {
+                Ok(message) => details.push(message),
+                Err(err) => { ok = false; details.push(err); }
+            },
             LegionAction::Run { .. } => {
                 // 发布版以管理员身份运行。执行用户可写的规则命令会形成本地提权链，
                 // 因此该动作只保留反序列化兼容性，永远不执行。
@@ -174,6 +200,7 @@ mod tests {
     #[test]
     fn empty_and_run_actions_cannot_be_successful() {
         assert!(!execute(&[]).0);
+        assert!(!execute(&[LegionAction::LockQuiet]).0);
         let (ok, details) = execute(&[LegionAction::Run {
             command: "cmd.exe".into(),
             args: "/D /C exit 0".into(),

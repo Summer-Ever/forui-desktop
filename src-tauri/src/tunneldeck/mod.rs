@@ -15,6 +15,8 @@
 pub mod commands;
 pub mod detect;
 pub mod import;
+#[cfg(windows)]
+pub mod limited;
 pub mod login_item;
 pub mod logs;
 pub mod managed;

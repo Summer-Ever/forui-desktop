@@ -283,6 +283,7 @@ pub fn install_watcher(app: tauri::AppHandle) {
                         let hidden = std::env::var("FORUI_HIDDEN").map(|v| v == "1").unwrap_or(false);
                         if !hidden {
                             let _ = win.show();
+                            crate::sync_rendering(&win);
                             // 窗口已重新可见：与 show_main_window 一致恢复托盘期间暂停的后台轮询。
                             crate::resume_background_pollers();
                         }

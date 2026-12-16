@@ -1,6 +1,6 @@
 [package]
 name = "forui_tauri"
-version = "1.2.2"
+version = "1.2.3"
 description = "Tenon 榫卯 — Tauri 2 + React desktop suite"
 authors = ["you"]
 license = ""
@@ -31,6 +31,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
