@@ -164,6 +164,76 @@ pub fn read_tail(path: &Path, limit: Option<usize>) -> Result<Vec<RuntimeLogLine
     Ok(all)
 }
 
+/// 读取日志尾部若干字节的原始文本（不按行解析），用于找 cloudflared 的启动信息。
+///
+/// 从文件中间读起时，第一行可能是被截断的残片（端口、Connector ID 都会解析错），
+/// 所以要先丢到第一个换行。
+pub fn read_tail_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let len = meta.len();
+    if len == 0 {
+        return Some(String::new());
+    }
+    let read_len = len.min(max_bytes);
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(len - read_len)).ok()?;
+    let mut buffer = Vec::with_capacity(read_len as usize + 1);
+    file.read_to_end(&mut buffer).ok()?;
+    let mut text = String::from_utf8_lossy(&buffer).into_owned();
+    if read_len < len {
+        match text.find('\n') {
+            Some(index) => {
+                text.drain(..=index);
+            }
+            None => text.clear(),
+        }
+    }
+    Some(text)
+}
+
+/// 从日志文本里找 cloudflared 实际监听的 metrics 端口（取最后一条）。
+///
+/// 默认端口被占用时 cloudflared 会换一个端口并把实际地址写进日志，所以以日志
+/// 为准，不假定永远是 20241。
+pub fn find_metrics_port(text: &str) -> Option<u16> {
+    let mut found = None;
+    for line in text.lines() {
+        let Some(rest) = line.split("Starting metrics server on ").nth(1) else {
+            continue;
+        };
+        let addr = rest.split_whitespace().next().unwrap_or("");
+        let addr = addr.split('/').next().unwrap_or(addr);
+        if let Some(port) = addr
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse::<u16>().ok())
+        {
+            // 非特权端口：被截断的残片（例如只剩 "20"）几乎都落在 1024 以下。
+            if port >= 1024 {
+                found = Some(port);
+            }
+        }
+    }
+    found
+}
+
+/// 从日志文本里找 `Generated Connector ID: <uuid>`（取最后一条）。
+pub fn find_connector_id(text: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let Some(rest) = line.split("Generated Connector ID:").nth(1) else {
+            continue;
+        };
+        let id = rest.trim().split_whitespace().next().unwrap_or("");
+        // 只接受完整 UUID，避免把被截断的半个 ID 当成有效值。
+        if id.len() == 36 && id.matches('-').count() == 4 {
+            found = Some(id.to_string());
+        }
+    }
+    found
+}
+
+
 /// 从日志行里统计 cloudflared 已注册连接数（慢路径；快照走 64KB 尾部扫描）。
 #[allow(dead_code)]
 pub fn count_remote_connections(lines: &[RuntimeLogLine]) -> usize {
@@ -239,6 +309,40 @@ fn qualify_clock(clock: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn finds_metrics_port_from_log_text() {
+        let text = "[15:18:53.130] [stderr] 2026-12-15T15:18:53Z INF Starting metrics server on 127.0.0.1:20241/metrics\n";
+        assert_eq!(find_metrics_port(text), Some(20241));
+        // 端口被占用时 cloudflared 会换端口：以最后一条为准。
+        let text = "Starting metrics server on 127.0.0.1:20241/metrics\nStarting metrics server on 127.0.0.1:20243/metrics\n";
+        assert_eq!(find_metrics_port(text), Some(20243));
+        assert_eq!(find_metrics_port("no metrics line here"), None);
+    }
+
+    #[test]
+    fn finds_connector_id_from_log_text() {
+        let text = "2026-12-17T07:46:47Z INF Generated Connector ID: ded00709-2549-4932-b795-b086ae9fd4c0\n";
+        assert_eq!(
+            find_connector_id(text).as_deref(),
+            Some("ded00709-2549-4932-b795-b086ae9fd4c0")
+        );
+        assert_eq!(find_connector_id("nothing"), None);
+    }
+
+    #[test]
+    fn read_tail_text_returns_last_bytes() {
+        let path = temp_path("tail-text");
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "first").unwrap();
+            writeln!(file, "second").unwrap();
+        }
+        let text = read_tail_text(&path, 1024).expect("tail text");
+        assert!(text.contains("second"));
+        let _ = fs::remove_file(&path);
+        assert_eq!(read_tail_text(&path, 1024), None);
+    }
     use super::*;
     use crate::tunneldeck::types::LogLevel;
     use std::io::Write;

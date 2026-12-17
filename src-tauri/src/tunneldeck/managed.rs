@@ -473,6 +473,8 @@ mod tests {
             processes: HashMap::new(),
             user_stopped: HashSet::new(),
             reconnects: HashMap::new(),
+            health: HashMap::new(),
+            force_http2: HashSet::new(),
             loaded: true,
             detect_cache: None,
             ledger: Vec::new(),
@@ -569,6 +571,8 @@ mod tests {
                 pid: 100,
                 child: None,
                 checked_at: Instant::now(),
+                metrics_port: None,
+                connector_id: None,
             },
         );
 

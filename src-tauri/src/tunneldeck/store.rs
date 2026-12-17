@@ -117,6 +117,12 @@ pub struct ManagedProcess {
     pub child: Option<ManagedChild>,
     /// 接管进程上次存活检查的时刻；持有 `Child` 时无意义。
     pub checked_at: Instant,
+    /// 该进程的 metrics 端口（`--metrics 127.0.0.1:P`）；未知时为 `None`，
+    /// 由健康巡检从日志里补齐（端口被占用时 cloudflared 会自己换）。
+    pub metrics_port: Option<u16>,
+    /// cloudflared 启动时打印的 Connector ID；健康巡检用它确认
+    /// 「这个 metrics 端口上的确是我这条隧道」，避免误判别人的连接器。
+    pub connector_id: Option<String>,
 }
 
 /// 单条隧道的自动重连记账（只活在内存里，不落盘）。
@@ -131,6 +137,25 @@ pub struct ReconnectBook {
     pub last_start: Option<Instant>,
 }
 
+/// 单条隧道的健康巡检账本（只存在于内存，不落盘）。
+///
+/// `zero_streak` 是连续多少次探测到「进程活着但边缘连接数为 0」；`zero_since` 是
+/// 这一轮连续零连接从什么时候开始（中间出现 Healthy / Unknown 就清空）。
+/// `restarts` 是已经做过的健康重启次数，`last_restart` 用于冷静期。
+/// `pid` / `first_seen` 记录账本对应的是哪个进程、什么时候开始观察它：PID 变了
+/// 说明进程换了（刚重启或被外部重启），要重新给启动宽限期。
+#[derive(Clone, Debug, Default)]
+pub struct HealthBook {
+    pub zero_streak: u32,
+    pub zero_since: Option<Instant>,
+    pub restarts: u32,
+    pub last_probe: Option<Instant>,
+    pub last_restart: Option<Instant>,
+    pub pid: Option<u32>,
+    pub first_seen: Option<Instant>,
+}
+
+
 pub struct DeckState {
     pub paths: DeckPaths,
     pub tunnels: Vec<TunnelInfo>,
@@ -140,6 +165,11 @@ pub struct DeckState {
     pub user_stopped: HashSet<String>,
     /// 自动重连记账，键为隧道 id。
     pub reconnects: HashMap<String, ReconnectBook>,
+    /// 健康巡检记账，键为隧道 id。
+    pub health: HashMap<String, HealthBook>,
+    /// 健康重启过的隧道：再次拉起时改走 `--protocol http2`（QUIC 在部分网络下
+    /// 会「连上就断」，进程活着但一条边缘连接都没有）。
+    pub force_http2: HashSet<String>,
     pub loaded: bool,
     pub detect_cache: Option<(Instant, CloudflaredStatus)>,
     /// 受管进程账本（`managed-processes.json` 的内存副本）。
@@ -155,6 +185,8 @@ impl DeckState {
             processes: HashMap::new(),
             user_stopped: HashSet::new(),
             reconnects: HashMap::new(),
+            health: HashMap::new(),
+            force_http2: HashSet::new(),
             loaded: false,
             detect_cache: None,
             ledger: Vec::new(),

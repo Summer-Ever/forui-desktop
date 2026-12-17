@@ -795,7 +795,13 @@ pub(crate) fn start_impl(
     state.tunnels[index].state = TunnelRunState::Starting;
     state.tunnels[index].last_error = None;
 
-    match process::spawn_cloudflared(&exe, &config, &log_path) {
+    // 每条隧道用独立的 metrics 端口：健康巡检靠它探测 `/ready`，避免多条隧道
+    // 抢默认的 20241。
+    let metrics_port = process::reserve_local_port();
+    // 健康重启过的隧道改走 http2：QUIC 在部分网络下会「连上就断」，进程活着
+    // 但一条边缘连接都没有，公网表现为 530/1033。
+    let protocol = state.force_http2.contains(id).then_some("http2");
+    match process::spawn_cloudflared(&exe, &config, &log_path, metrics_port, protocol) {
         Ok(spawned) => {
             let spawned_pid = spawned.pid;
             state.processes.insert(
@@ -804,6 +810,8 @@ pub(crate) fn start_impl(
                     pid: spawned_pid,
                     child: Some(spawned.child),
                     checked_at: Instant::now(),
+                    metrics_port,
+                    connector_id: None,
                 },
             );
             let tunnel = &mut state.tunnels[index];
@@ -852,12 +860,20 @@ fn adopt_running(
     tunnel.started_at = Some(started.clone());
     tunnel.last_error = None;
     let info = tunnel.clone();
+    // 接管来的进程没有 `Child`，健康检查只能靠 metrics 端口：从它自己的日志里
+    // 找实际监听端口与 Connector ID（日志里找不到就暂不做健康检查，宁可漏检，
+    // 也不能拿别人的连接器去判定这条隧道不健康）。
+    let tail = logs::read_tail_text(&log_path, 64 * 1024).unwrap_or_default();
+    let metrics_port = logs::find_metrics_port(&tail);
+    let connector_id = logs::find_connector_id(&tail);
     state.processes.insert(
         info.id.clone(),
         super::store::ManagedProcess {
             pid,
             child: None,
             checked_at: Instant::now(),
+            metrics_port,
+            connector_id: connector_id.clone(),
         },
     );
     managed::record(
@@ -870,10 +886,19 @@ fn adopt_running(
             started_at: Some(started),
         },
     );
+    let health_note = match (metrics_port, connector_id.as_deref()) {
+        (Some(port), Some(_)) => format!("健康检查已就绪（metrics 127.0.0.1:{port}）"),
+        (Some(port), None) => format!(
+            "metrics 127.0.0.1:{port}，但日志里没有 Connector ID，暂不做健康检查"
+        ),
+        (None, _) => "日志里没有 metrics 端口信息，暂不做健康检查".to_string(),
+    };
     let _ = logs::append_line(
         &log_path,
         logs::StreamKind::Stdout,
-        &format!("隧道已在运行（PID {pid}），已接管该进程，未重复启动"),
+        &format!(
+            "隧道已在运行（PID {pid}），已接管该进程，未重复启动；该进程的输出不会再写入本日志；{health_note}"
+        ),
     );
     let _ = store::save_tunnels(state);
     info
@@ -1063,6 +1088,8 @@ fn delete_impl(
     }
     state.processes.remove(id);
     managed::forget_tunnel(state, id);
+    state.health.remove(id);
+    state.force_http2.remove(id);
     if reference_import {
         state.tunnels.remove(index);
         store::save_tunnels(state)?;

@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Tenon",
   "mainBinaryName": "tenon",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "identifier": "com.forui.tauri",
   "build": {
     "frontendDist": "../dist",

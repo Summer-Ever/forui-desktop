@@ -58,18 +58,49 @@ pub struct Spawned {
     pub child: super::store::ManagedChild,
 }
 
-/// `cloudflared tunnel --config <config> run`，输出逐行追加到 log。
+/// 预留一个空闲的本地端口（bind 0 之后立刻释放）。
+///
+/// 只用来给 cloudflared 的 `--metrics` 挑端口：端口被占时 cloudflared 会
+/// 自己在日志里写明实际监听地址，所以健康检查以日志为准（见
+/// `logs::find_metrics_port`），这里只是避免多隧道抢默认的 20241。
+pub fn reserve_local_port() -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| addr.port())
+}
+
+/// `cloudflared tunnel --config <config> [--metrics 127.0.0.1:P] [--protocol X] run`。
+///
+/// 输出逐行追加到 log。`metrics_port` 让每条隧道有独立的 metrics 端口，
+/// 供 `probe::check_ready` 做健康检查；`protocol` 用于 QUIC 反复断连时改走 http2。
 pub fn spawn_cloudflared(
     exe: &Path,
     config: &Path,
     log: &Path,
+    metrics_port: Option<u16>,
+    protocol: Option<&str>,
 ) -> Result<Spawned, String> {
+    let mut args: Vec<String> = vec![
+        "tunnel".to_string(),
+        "--config".to_string(),
+        config.display().to_string(),
+    ];
+    if let Some(port) = metrics_port.filter(|port| *port != 0) {
+        args.push("--metrics".to_string());
+        args.push(format!("127.0.0.1:{port}"));
+    }
+    if let Some(protocol) = protocol.filter(|protocol| !protocol.trim().is_empty()) {
+        args.push("--protocol".to_string());
+        args.push(protocol.trim().to_string());
+    }
+    args.push("run".to_string());
     #[cfg(windows)]
     if crate::legionauto::win::is_elevated() {
-        let config = config.to_string_lossy();
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         let spawned = limited::spawn(
             exe,
-            &["tunnel", "--config", config.as_ref(), "run"],
+            &borrowed,
             CREATE_NO_WINDOW | 0x0000_0200,
         )?;
         let pid = spawned.child.id();
@@ -81,12 +112,7 @@ pub fn spawn_cloudflared(
         });
     }
     let mut command = Command::new(exe);
-    command.args([
-        "tunnel".to_string(),
-        "--config".to_string(),
-        config.display().to_string(),
-        "run".to_string(),
-    ]);
+    command.args(&args);
     command.stdin(Stdio::null());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
