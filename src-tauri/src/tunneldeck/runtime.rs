@@ -298,9 +298,9 @@ fn collect_health_candidates(state: &mut DeckState) -> Vec<HealthCandidate> {
 /// Connector ID 有两个候选：日志里最后一条（属于当前进程）与账本里的旧值
 /// （日志被清空、或接管的是别处启动的进程时用）。任何一个与 `/ready` 返回的
 /// connectorId 对上就算确认；对不上就是 Unknown，绝不重启。
-fn probe_candidate(cand: &HealthCandidate, tail: &str) -> ProbeOutcome {
+fn probe_candidate(cand: &HealthCandidate, facts: &logs::TailFacts) -> ProbeOutcome {
     let mut connectors: Vec<String> = Vec::new();
-    for id in [logs::find_connector_id(tail), cand.connector_id.clone()]
+    for id in [facts.connector_id.clone(), cand.connector_id.clone()]
         .into_iter()
         .flatten()
     {
@@ -311,7 +311,7 @@ fn probe_candidate(cand: &HealthCandidate, tail: &str) -> ProbeOutcome {
             connectors.push(id);
         }
     }
-    let log_port = logs::find_metrics_port(tail);
+    let log_port = facts.metrics_port;
     let mut tried: Vec<u16> = Vec::new();
     for port in [cand.metrics_port, log_port].into_iter().flatten() {
         if tried.contains(&port) {
@@ -383,8 +383,9 @@ fn health_sweep(app: &AppHandle) {
         Err(_) => return,
     };
     for cand in candidates {
-        let tail = logs::read_tail_text(&cand.log_path, LOG_TAIL_BYTES).unwrap_or_default();
-        let outcome = probe_candidate(&cand, &tail);
+        // 日志没变就不重读（按长度 + 修改时间缓存），稳态下不碰磁盘。
+        let facts = logs::tail_facts(&cand.log_path, LOG_TAIL_BYTES);
+        let outcome = probe_candidate(&cand, &facts);
         remember_discovery(&cand.id, outcome.port, outcome.connector.as_deref());
         handle_verdict(app, &cand, &outcome.verdict);
     }

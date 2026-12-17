@@ -863,9 +863,9 @@ fn adopt_running(
     // 接管来的进程没有 `Child`，健康检查只能靠 metrics 端口：从它自己的日志里
     // 找实际监听端口与 Connector ID（日志里找不到就暂不做健康检查，宁可漏检，
     // 也不能拿别人的连接器去判定这条隧道不健康）。
-    let tail = logs::read_tail_text(&log_path, 64 * 1024).unwrap_or_default();
-    let metrics_port = logs::find_metrics_port(&tail);
-    let connector_id = logs::find_connector_id(&tail);
+    let facts = logs::tail_facts(&log_path, 64 * 1024);
+    let metrics_port = facts.metrics_port;
+    let connector_id = facts.connector_id;
     state.processes.insert(
         info.id.clone(),
         super::store::ManagedProcess {
@@ -1098,6 +1098,7 @@ fn delete_impl(
     let mut failures: Vec<String> = Vec::new();
     for (label, raw) in [("配置", &tunnel.config_path), ("日志", &tunnel.log_path)] {
         let path = PathBuf::from(store::expand_env(raw));
+        logs::forget_tail_facts(&path);
         if !path.exists() {
             continue;
         }

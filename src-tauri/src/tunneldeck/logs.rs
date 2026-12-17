@@ -2,8 +2,10 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use super::store;
 use super::types::{LogLevel, LogStream, RuntimeLogLine};
@@ -235,6 +237,56 @@ pub fn find_connector_id(text: &str) -> Option<String> {
 
 
 /// 从日志行里统计 cloudflared 已注册连接数（慢路径；快照走 64KB 尾部扫描）。
+/// 一次日志尾部解析的结果：metrics 端口与 Connector ID。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TailFacts {
+    pub metrics_port: Option<u16>,
+    pub connector_id: Option<String>,
+}
+
+/// 日志尾部解析缓存：日志文件没变（长度与修改时间都没变）就不重读。
+///
+/// 健康巡检每 5 秒跑一次，而隧道稳定运行时日志几乎不再增长；按「长度 + 修改时间」
+/// 缓存解析结果，稳态下完全不碰磁盘，只有进程重启导致日志变化时才重新读取。
+static TAIL_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, TailFacts)>>> =
+    OnceLock::new();
+
+fn tail_cache() -> &'static Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, TailFacts)>> {
+    TAIL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 读日志尾部并解析端口与 Connector ID；文件未变化时直接用缓存。
+pub fn tail_facts(path: &Path, max_bytes: u64) -> TailFacts {
+    let Ok(meta) = fs::metadata(path) else {
+        return TailFacts::default();
+    };
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if let Ok(cache) = tail_cache().lock() {
+        if let Some((cached_len, cached_modified, facts)) = cache.get(path) {
+            if *cached_len == len && *cached_modified == modified {
+                return facts.clone();
+            }
+        }
+    }
+    let text = read_tail_text(path, max_bytes).unwrap_or_default();
+    let facts = TailFacts {
+        metrics_port: find_metrics_port(&text),
+        connector_id: find_connector_id(&text),
+    };
+    if let Ok(mut cache) = tail_cache().lock() {
+        cache.insert(path.to_path_buf(), (len, modified, facts.clone()));
+    }
+    facts
+}
+
+/// 清掉某条隧道日志的解析缓存（隧道删除时用）。
+pub fn forget_tail_facts(path: &Path) {
+    if let Ok(mut cache) = tail_cache().lock() {
+        cache.remove(path);
+    }
+}
+
 #[allow(dead_code)]
 pub fn count_remote_connections(lines: &[RuntimeLogLine]) -> usize {
     lines
@@ -386,6 +438,46 @@ mod tests {
         assert!(lines[4].message.ends_with("-1999"));
         assert!(lines.iter().all(|line| line.message.starts_with("xx")));
         assert!(lines.iter().all(|line| line.level == LogLevel::Error));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tail_facts_reuses_cache_until_log_changes() {
+        let path = temp_path("facts");
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            "INF Starting metrics server on 127.0.0.1:20241/metrics"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "INF Generated Connector ID: ded00709-2549-4932-b795-b086ae9fd4c0"
+        )
+        .unwrap();
+        drop(file);
+        let first = tail_facts(&path, 64 * 1024);
+        assert_eq!(first.metrics_port, Some(20241));
+        assert_eq!(
+            first.connector_id.as_deref(),
+            Some("ded00709-2549-4932-b795-b086ae9fd4c0")
+        );
+        // 文件没变：直接命中缓存，结果不变。
+        assert_eq!(tail_facts(&path, 64 * 1024), first);
+        // 日志增长（进程重启）后必须重新解析，不能继续用旧值。
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            file,
+            "INF Generated Connector ID: 798df9a7-1111-2222-3333-444455556666"
+        )
+        .unwrap();
+        drop(file);
+        let second = tail_facts(&path, 64 * 1024);
+        assert_eq!(
+            second.connector_id.as_deref(),
+            Some("798df9a7-1111-2222-3333-444455556666")
+        );
+        forget_tail_facts(&path);
         let _ = fs::remove_file(&path);
     }
 }
